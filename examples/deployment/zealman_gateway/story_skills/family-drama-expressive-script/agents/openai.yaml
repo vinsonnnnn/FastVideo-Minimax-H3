@@ -1,0 +1,6 @@
+interface:
+  display_name: 家庭短剧·表情渐变与台词语气
+  short_description: 参考五个孝子式家庭短剧，按真人影视表演要求细化表情渐变、自然语气与倾听反应
+  default_prompt: 请使用 $family-drama-expressive-script 处理我提供的短剧，保留既定剧情，按真人影视要求让表情自然渐变、台词有语气，并保持表演连续。
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,43 @@
+{
+  "nodes": [
+    {
+      "id": "primary",
+      "name": "5090 · 主节点",
+      "gpu": "RTX 5090 32GB",
+      "adapter": "comfy-panel-v1",
+      "base_url": "http://127.0.0.1:16008",
+      "enabled": true,
+      "draining": false,
+      "max_concurrency": 1,
+      "workflows": ["API-U00-闹闹版_s", "API-U03-minimax_h3_light2v-文生视频加速版API-V2"],
+      "api_key": "",
+      "verify_workflows": true
+    },
+    {
+      "id": "gpu-5090-2",
+      "name": "5090 · 第二节点（待接入）",
+      "gpu": "RTX 5090 32GB",
+      "adapter": "comfy-panel-v1",
+      "base_url": "http://127.0.0.1:16009",
+      "enabled": false,
+      "draining": false,
+      "max_concurrency": 1,
+      "workflows": ["API-U00-闹闹版_s", "API-U03-minimax_h3_light2v-文生视频加速版API-V2"],
+      "api_key": "",
+      "verify_workflows": true
+    },
+    {
+      "id": "gpu-pro6000-1",
+      "name": "Pro 6000 · 预留节点（待验证）",
+      "gpu": "待确认具体型号与显存",
+      "adapter": "comfy-panel-v1",
+      "base_url": "http://127.0.0.1:16010",
+      "enabled": false,
+      "draining": false,
+      "max_concurrency": 1,
+      "workflows": [],
+      "api_key": "",
+      "verify_workflows": true
+    }
+  ]
+}

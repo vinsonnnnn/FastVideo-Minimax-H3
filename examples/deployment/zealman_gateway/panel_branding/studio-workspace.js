@@ -1,8 +1,8 @@
 /* Document-first creation workspace; existing GPU APIs remain authoritative. */
-export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go}) {
+export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go, openCanvas, openAssets, openStoryboard}) {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const state = {novels:[],scripts:[],providers:[],defaults:{},workflows:[],novel:null,script:null,
-    imageMode:'local',workflow:null,workflowConfig:null,imagePrompt:'',imageRef:null,imageURL:sessionStorage.getItem('lichtv-last-image')||'',
+    exportProjectId:'',exportProjectTitle:'',imageMode:'local',workflow:null,workflowConfig:null,imagePrompt:'',imageRef:null,imageURL:sessionStorage.getItem('lichtv-last-image')||'',
     selectedVideos:[],videos:[],manualVideos:[],videoURL:'',busy:'',imageStatus:'',draft:null,providerId:null,model:null,imageRatio:'16:9',imageQuality:'0.4',draftTitle:'LichTV短剧',draftRoot:localStorage.getItem('lichtv-draft-root')||'C:\\Users\\Administrator\\AppData\\Local\\JianyingPro\\User Data\\Projects\\com.lveditor.draft',draftRatio:'portrait',view:'home'};
   const service = '/studio-api';
   async function request(path, options={}) {
@@ -35,12 +35,12 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
   function novelView(){
     const novel=state.novel;
     return heading('STORY LIBRARY','先让一个好故事，住进来。','导入和管理原著，在准备好之后，单独进入剧本创作。',
-      button('上传小说','upload-novel','upload',true))+
-      `<input type="file" id="ws-novel-file" accept=".txt,.md,.docx,.pdf" hidden>
-      <section class="ws-split ws-library-layout"><aside class="ws-panel ws-library"><div class="ws-panel-title"><h2>我的原著 <span>${state.novels.length}</span></h2><span class="ws-soft">共享资料库</span></div>
+      imports('novel'))+
+      `${importInputs('novel')}
+      <section class="ws-split ws-library-layout"><aside class="ws-panel ws-library"><div class="ws-panel-title"><h2>我的原著 <span>${state.novels.length}</span></h2><span class="ws-soft">当前账号</span></div>
       <div class="ws-dropzone" data-ws-drop="novel">${icon('upload')}<strong>${state.busy==='upload'?'正在解析文档…':'拖入文件，或点击上传'}</strong><span>TXT / MD / DOCX / PDF · 最大20MiB</span></div>
       <div class="ws-document-list">${state.novels.map(n=>`<button class="ws-document ${novel?.id===n.id?'selected':''}" data-ws-action="open-novel" data-id="${n.id}"><span class="ws-document-icon">${icon('book')}</span><span><strong>${esc(n.title)}</strong><small>${count(n.characters)} 字 · ${n.chapters} 章 · ${esc(n.filename.split('.').pop().toUpperCase())}</small></span>${icon('chevron')}</button>`).join('')||'<p class="ws-list-empty">还没有上传原著</p>'}</div></aside>
-      <article class="ws-panel ws-reader">${novel?`<header class="ws-reader-header"><div><span class="ws-tag">原著正文</span><h2>${esc(novel.title)}</h2><p>${count(novel.characters)} 字 · ${novel.chapters} 章</p></div>${button('进入剧本创作','novel-to-script','arrow',true)}</header><pre class="ws-novel-text">${esc(novel.text)}</pre><footer class="ws-reader-footer"><span>原文和改编剧本分别保存</span>${button('移除这份原著','delete-novel','trash')}</footer>`:
+      <article class="ws-panel ws-reader">${novel?`<header class="ws-reader-header"><div><span class="ws-tag">原著正文</span><h2>${esc(novel.title)}</h2><p>${count(novel.characters)} 字 · ${novel.chapters} 章</p></div><div>${button('Skill生成剧本','novel-adapt','sparkle',true)}${button('进入剧本创作','novel-to-script','arrow')}</div></header><pre class="ws-novel-text">${esc(novel.text)}</pre><footer class="ws-reader-footer"><span>原文和改编剧本分别保存</span>${button('移除这份原著','delete-novel','trash')}</footer>`:
         empty('book','每一个镜头，都从故事开始','上传小说后可在这里阅读原文。扫描版PDF请先识别文字。',button('选择原著文件','upload-novel','upload',true))}</article></section>`;
   }
   function sceneRows(text){
@@ -49,17 +49,17 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
   function scriptView(){
     const script=state.script;
     return heading('SCRIPT ROOM','把文字，写成看得见的场景。','原著导入与剧本创作分开；可独立写作，也可选择原著建立改编草稿。',
-      button('新建剧本','new-script','plus',true))+
-      `<section class="ws-split ws-script-layout"><aside class="ws-panel ws-script-rail"><div class="ws-panel-title"><h2>剧本库 <span>${state.scripts.length}</span></h2></div>
+      imports('script')+button('新建剧本','new-script','plus',true))+
+      `${importInputs('script')}<section class="ws-split ws-script-layout"><aside class="ws-panel ws-script-rail"><div class="ws-panel-title"><h2>剧本库 <span>${state.scripts.length}</span></h2></div>
       <label class="ws-label">从原著开始<select id="ws-source-novel"><option value="">选择一份已上传的小说</option>${state.novels.map(n=>`<option value="${n.id}" ${state.novel?.id===n.id?'selected':''}>${esc(n.title)}</option>`).join('')}</select></label>
-      <div class="ws-rail-actions">${button('建立改编草稿','seed-script','book')}${button('AI改编','adapt-script','sparkle',false,state.busy==='adapt'?'disabled':'')}</div>
-      <p class="ws-helper">建立草稿不调用模型；AI改编需要先配置文本API。</p>
+      <div class="ws-rail-actions">${button('建立改编草稿','seed-script','book')}${button('Skill生成剧本','adapt-script','sparkle',false,state.busy==='adapt'?'disabled':'')}</div>
+      <p class="ws-helper">已接入：家庭短剧·表情渐变与台词语气 Skill。生成剧本使用已配置的文本API；长篇按章节选取原文。</p>
       <div class="ws-document-list">${state.scripts.map(s=>`<button class="ws-document ${script?.id===s.id?'selected':''}" data-ws-action="open-script" data-id="${s.id}"><span class="ws-document-icon">${icon('script')}</span><span><strong>${esc(s.title)}</strong><small>${count(s.text.length)} 字 · ${new Date(s.updated_at).toLocaleDateString('zh-CN')}</small></span></button>`).join('')||'<p class="ws-list-empty">还没有保存的剧本</p>'}</div>
       ${button('配置文本模型','text-models','settings')}</aside>
       <article class="ws-panel ws-editor">${script?`<header class="ws-editor-header"><div class="ws-editor-title"><span class="ws-tag">剧本正文</span><input id="ws-script-title" aria-label="剧本名称" maxlength="120" value="${esc(script.title)}"></div><div>${button(state.busy==='save'?'保存中…':'保存剧本','save-script','save',true,state.busy==='save'?'disabled':'')}</div></header>
       <div class="ws-writing-bar"><span>场次 · 内外景 · 动作 · 对白 · 镜头建议</span><span id="ws-script-count">${count(script.text.length)} 字</span></div>
       <textarea id="ws-script-text" class="ws-script-text" spellcheck="false" placeholder="在这里写下第一场戏…">${esc(script.text)}</textarea>
-      <footer class="ws-editor-footer"><div>${button('导出TXT','download-script','download')}${button('导出分镜CSV','download-scenes','grid')}${button('删除','delete-script','trash')}</div>${button('打开批量生成','open-batch','arrow',true)}</footer><p class="ws-helper ws-editor-tip">分镜CSV按段落整理供你编辑；复制镜头描述后，可在批量生成画布中继续编排。</p>`:
+      <footer class="ws-editor-footer"><div>${button('导出TXT','download-script','download')}${button('导出分镜CSV','download-scenes','grid')}${button('删除','delete-script','trash')}</div><div>${button('下一步：风格','script-assets','image',true)}${button('分镜编辑','open-batch','grid')}</div></footer><p class="ws-helper ws-editor-tip">先建立角色、场景和道具资产图，再将剧本拆为分镜；分镜会携带已关联的参考图进入H3视频画布。</p>`:
       empty('script','给你的故事，写下第一场戏','新建空白剧本，或从左侧选取原著建立草稿。',button('新建剧本','new-script','plus',true))}</article></section>`;
   }
   function imageView(){
@@ -79,7 +79,7 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
       <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果"><a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
   }
   function exportView(){
-    return heading('EDITING HANDOFF','让生成的镜头，走进剪辑时间线。','按选取顺序生成可编辑的剪映草稿包，保留视频素材和原音轨。',button('刷新成片','refresh-videos','refresh'))+
+    return heading('EDITING HANDOFF','让生成的镜头，走进剪辑时间线。',state.exportProjectId?'当前项目：'+esc(state.exportProjectTitle)+' · 按分镜顺序选择成片':'按选取顺序生成可编辑的剪映草稿包，保留视频素材和原音轨。',button('刷新成片','refresh-videos','refresh'))+
       `<section class="ws-split ws-export-layout"><article class="ws-panel ws-video-library"><div class="ws-panel-title"><h2>已有成片 <span>${state.videos.length}</span></h2><span class="ws-soft">已选 ${state.selectedVideos.length} / 12</span></div>
       ${state.videos.length?`<div class="ws-video-grid">${state.videos.map(v=>{const index=state.selectedVideos.indexOf(v.url);return `<button class="ws-video-card ${index>=0?'selected':''}" data-ws-action="select-video" data-url="${esc(v.url)}"><span class="ws-video-thumb">${icon('film')}<b>${index>=0?index+1:icon('plus')}</b></span><strong>${esc(v.filename)}</strong><small>${esc(v.title||'生成视频')}</small></button>`;}).join('')}</div>`:empty('film','这里会出现你已完成的镜头','先生成一个视频，再刷新成片列表。也可以粘贴本平台的视频产出路径。')}
       <div class="ws-manual-media"><input id="ws-video-url" value="${esc(state.videoURL)}" placeholder="本平台路径，例如 /output/…/镜头.mp4" aria-label="视频产出路径">${button('添加镜头','add-video','plus')}</div></article>
@@ -95,11 +95,28 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
     state.view=view;
     return `<div class="ws-workspace">${view==='novels'?novelView():view==='scripts'?scriptView():view==='images'?imageView():exportView()}</div>`;
   }
-  async function uploadNovel(file){
-    if(!file)return;
-    state.busy='upload';refresh();
-    try {const form=new FormData();form.append('file',file);state.novel=await request('/novels/import',{method:'POST',body:form});await load();toast('原著已保存，可单独进入剧本创作');}
-    finally {state.busy='';refresh();}
+  function imports(kind){return `<div class="ws-import-actions">${button('导入文件','import-'+kind,'upload')}${button('导入文件夹','folder-'+kind,'folder')}${button('粘贴正文','paste-'+kind,'script',true)}</div>`;}
+  function importInputs(kind){return `<input type="file" id="ws-${kind}-file" accept=".txt,.md,.docx,.pdf" multiple hidden><input type="file" id="ws-${kind}-folder" accept=".txt,.md,.docx,.pdf" webkitdirectory multiple hidden>`;}
+  async function importFiles(kind,allFiles,folder=false){
+    const files=[...allFiles].filter(f=>/\.(txt|md|docx|pdf)$/i.test(f.name));
+    if(!files.length)throw Error('请选择TXT、MD、DOCX或可提取文字的PDF');
+    if(files.length>100||files.some(f=>f.size>20*1024*1024)||files.reduce((sum,f)=>sum+f.size,0)>100*1024*1024)throw Error('每批最多100份文档、总计100MiB，单文件20MiB');
+    const title=folder?(files[0].webkitRelativePath.split('/')[0]):files[0].name.replace(/\.[^.]+$/,'');
+    modal('导入'+(kind==='novel'?'小说':'剧本'),`<p class="ws-helper">已选择 ${files.length} 份文档，按文件名中的数字顺序导入。${allFiles.length-files.length?'已跳过 '+(allFiles.length-files.length)+' 个不支持的文件。':''}</p><label class="ws-label">导入方式<select name="mode"><option value="merge" ${kind==='novel'?'selected':''}>按章节顺序合并为一份</option><option value="separate" ${kind==='script'?'selected':''}>每个文件单独保存</option></select></label><label class="ws-label">合并后的名称<input name="title" maxlength="120" value="${esc(title)}"></label><ul class="ws-import-preview">${files.slice(0,12).map(f=>`<li>${esc(f.webkitRelativePath||f.name)}</li>`).join('')}</ul><footer><button type="submit" class="ws-button ws-primary">确认导入</button></footer>`,async form=>{
+      const body=new FormData();body.append('kind',kind);body.append('mode',form.elements.mode.value);body.append('title',form.elements.title.value);for(const file of files)body.append('files',file,file.webkitRelativePath||file.name);
+      const result=await request('/documents/import',{method:'POST',body});
+      if(kind==='novel')state.novel=result.items[0];else state.script=result.items[0];await load();go(kind==='novel'?'novels':'scripts');toast(`已导入 ${result.files} 份文件，保存为 ${result.imported} 份${kind==='novel'?'小说':'剧本'}`);
+    });
+  }
+  function paste(kind){modal('粘贴'+(kind==='novel'?'小说':'剧本'),`<label class="ws-label">名称<input name="title" required maxlength="120" placeholder="输入作品名称"></label><label class="ws-label">正文<textarea name="text" rows="14" required maxlength="${kind==='novel'?2000000:500000}" placeholder="直接粘贴完整正文；小说最多200万字，剧本最多50万字。"></textarea></label><footer><button type="submit" class="ws-button ws-primary">保存${kind==='novel'?'小说':'剧本'}</button></footer>`,async form=>{const item=await request('/documents/paste',json('POST',{kind,title:form.elements.title.value,text:form.elements.text.value}));if(kind==='novel')state.novel=item;else state.script=item;await load();go(kind==='novel'?'novels':'scripts');toast('正文已保存');});}
+  function adaptDialog(){
+    if(!state.novel)throw Error('请先选择原著');
+    const selected=state.defaults.text;if(!selected){toast('请先配置文本模型并设为默认，Skill会通过该模型生成剧本');modelDialog('text');return;}
+    const length=state.novel.text.length;
+    modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。</p><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
+      const start=Number(form.elements.start.value)-1,end=Number(form.elements.end.value);if(end<=start||end-start>30000)throw Error('每批请选择1–30000字原文');
+      const result=await request('/adapt',json('POST',{novel_id:state.novel.id,provider_id:selected.provider_id,model:selected.model,skill_id:'family-drama-expressive-script',source_start:start,source_end:end,episodes:Number(form.elements.episodes.value),episode_seconds:Number(form.elements.seconds.value),instructions:form.elements.instructions.value}));state.script=result;await load();go('scripts');toast('剧本已生成并关联原著，可继续建立资产图');
+    });
   }
   async function saveScript(){
     if(!state.script)return;
@@ -194,10 +211,17 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
     }catch(error){state.imageStatus=error.message;throw error;}
     finally{state.busy='';refresh();}
   }
-  async function refreshVideos(){const found=(await request('/videos')).items;const seen=new Set();state.videos=[...state.manualVideos,...found].filter(item=>{if(seen.has(item.url))return false;seen.add(item.url);return true;});refresh();}
+  async function refreshVideos(){const found=(await request(state.exportProjectId?'/production/projects/'+state.exportProjectId+'/videos':'/videos')).items;const seen=new Set();state.videos=[...state.manualVideos,...found].filter(item=>{if(seen.has(item.url))return false;seen.add(item.url);return true;});refresh();}
   async function action(name,element){
     switch(name){
-      case 'upload-novel':document.querySelector('#ws-novel-file').click();break;
+      case 'upload-novel':
+      case 'import-novel':document.querySelector('#ws-novel-file').click();break;
+      case 'import-script':document.querySelector('#ws-script-file').click();break;
+      case 'folder-novel':document.querySelector('#ws-novel-folder').click();break;
+      case 'folder-script':document.querySelector('#ws-script-folder').click();break;
+      case 'paste-novel':paste('novel');break;
+      case 'paste-script':paste('script');break;
+      case 'novel-adapt':adaptDialog();break;
       case 'open-novel':state.novel=await request('/novels/'+element.dataset.id);refresh();break;
       case 'delete-novel':if(confirm('移除此原著？已保存的剧本会保留。')){await request('/novels/'+state.novel.id,{method:'DELETE'});state.novel=null;await load();}break;
       case 'novel-to-script':go('scripts');break;
@@ -208,13 +232,14 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
       case 'delete-script':if(confirm('删除当前剧本？')){await request('/scripts/'+state.script.id,{method:'DELETE'});state.script=null;await load();}break;
       case 'download-script':downloadText(state.script.title+'.txt',state.script.text);break;
       case 'download-scenes':{const rows=sceneRows(state.script.text);const cell=s=>'"'+String(s).replaceAll('"','""')+'"';downloadText(state.script.title+'-分镜.csv','\uFEFF序号,镜头描述,建议秒数\n'+rows.map(row=>[row.index,cell(row.text),5].join(',')).join('\n'),'text/csv;charset=utf-8');break;}
-      case 'open-batch':await navigate('zealman-h3canvas');break;
+      case 'script-assets':
+      case 'open-batch':{if(!state.script)throw Error('请先选择剧本');await saveScript();const result=await request('/canvas/import-script',json('POST',{script_id:state.script.id}));if(name==='script-assets')await openAssets(state.script.id);else await openStoryboard(state.script.id);break;}
       case 'text-models':modelDialog('text');break;
       case 'image-models':modelDialog('image');break;
       case 'image-local':state.imageMode='local';refresh();break;
       case 'image-api':state.imageMode='api';refresh();break;
       case 'generate-image':await generateImage();break;
-      case 'adapt-script':{const novelId=document.querySelector('#ws-source-novel').value;const selected=state.defaults.text;if(!novelId)throw new Error('请先选择原著');if(!selected){modelDialog('text');return;}state.busy='adapt';refresh();try{state.script=await request('/adapt',json('POST',{novel_id:novelId,provider_id:selected.provider_id,model:selected.model,instructions:'改编为节奏清晰的短剧剧本，保留核心人物与主要矛盾。'}));await load();}finally{state.busy='';refresh();}break;}
+      case 'adapt-script':{const id=document.querySelector('#ws-source-novel').value;if(!id)throw Error('请先选择原著');state.novel=await request('/novels/'+id);adaptDialog();break;}
       case 'refresh-videos':await refreshVideos();break;
       case 'select-video':{const url=element.dataset.url;const index=state.selectedVideos.indexOf(url);if(index>=0)state.selectedVideos.splice(index,1);else if(state.selectedVideos.length<12)state.selectedVideos.push(url);else throw new Error('单次最多导出12个镜头');state.draft=null;refresh();break;}
       case 'add-video':{const url=state.videoURL.trim();if(!url.startsWith('/output/')&&!url.startsWith('/api/comfy/view?'))throw new Error('请粘贴当前面板的 /output/ 路径或产出预览地址');if(!state.videos.some(v=>v.url===url)){const clip={url,filename:decodeURIComponent(url.split('?')[0].split('/').pop()),title:'手动加入的成片'};state.manualVideos.unshift(clip);state.videos.unshift(clip);}state.videoURL='';if(state.selectedVideos.length<12&&!state.selectedVideos.includes(url))state.selectedVideos.push(url);refresh();break;}
@@ -236,7 +261,7 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
   });
   document.addEventListener('change',async event=>{
     try{
-      if(event.target.id==='ws-novel-file')await uploadNovel(event.target.files[0]);
+      for(const kind of ['novel','script'])for(const type of ['file','folder'])if(event.target.id===`ws-${kind}-${type}`)await importFiles(kind,event.target.files,type==='folder');
       if(event.target.id==='ws-image-workflow')state.workflow=state.workflows.find(w=>w.id===event.target.value);
       if(event.target.id==='ws-image-provider'){state.providerId=event.target.value;state.model=null;refresh();}
       if(event.target.id==='ws-image-model')state.model=event.target.value;
@@ -252,7 +277,7 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
     }catch(error){toast(error.message);}
   });
   document.addEventListener('dragover',event=>{if(event.target.closest('[data-ws-drop]'))event.preventDefault();});
-  document.addEventListener('drop',event=>{if(event.target.closest('[data-ws-drop="novel"]')){event.preventDefault();uploadNovel(event.dataTransfer.files[0]).catch(error=>toast(error.message));}});
+  document.addEventListener('drop',event=>{if(event.target.closest('[data-ws-drop="novel"]')){event.preventDefault();importFiles('novel',event.dataTransfer.files).catch(error=>toast(error.message));}});
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&state.view==='scripts'){event.preventDefault();saveScript().catch(error=>toast(error.message));}});
-  return {render,load,enter(view){state.view=view;if(view==='export')refreshVideos().catch(error=>toast(error.message));},modelDialog};
+  return {render,load,currentScriptId:()=>state.script?.id,currentNovelId:()=>state.novel?.id,saveScript,modelDialog,async exportProject(projectId){const data=await request('/production/projects/'+projectId+'/videos');if(!data.items.length)throw Error('该项目还没有已完成视频，请先生成镜头');state.exportProjectId=projectId;state.exportProjectTitle=data.project.title;state.draftTitle=data.project.title;state.manualVideos=[];state.videos=data.items;state.selectedVideos=data.items.slice(0,12).map(v=>v.url);state.draft=null;go('export');if(data.items.length>12)toast('已按分镜顺序预选前12段，其余可分批导出');},enter(view){state.view=view;if(view==='export')refreshVideos().catch(error=>toast(error.message));}};
 }

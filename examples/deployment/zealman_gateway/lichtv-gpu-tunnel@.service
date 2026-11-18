@@ -1,0 +1,23 @@
+[Unit]
+Description=LichTV private GPU API tunnel (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=zealman-tunnel
+Group=zealman-tunnel
+EnvironmentFile=/data/zealman-gateway/nodes/%i.env
+ExecStart=/usr/bin/ssh -F /dev/null -N -T -p ${SSH_PORT} -i ${SSH_KEY} -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${SSH_KNOWN_HOSTS} -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -L 127.0.0.1:${LOCAL_PORT}:127.0.0.1:${PANEL_PORT} ${SSH_USER}@${SSH_HOST}
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

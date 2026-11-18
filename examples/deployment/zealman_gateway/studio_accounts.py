@@ -1,4 +1,4 @@
-"""Local account ledger and a single durable, metered GPU queue.
+"""Local account ledger and a durable, metered multi-node GPU queue.
 
 Mount through install() in studio_api. No payment success is inferred from a
 browser return URL: verified provider transactions or verified manual receipts credit an order.
@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from fastapi import HTTPException, Request, UploadFile, File
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 CURRENT_USER = contextvars.ContextVar('lichtv_user', default=None)
@@ -166,7 +166,10 @@ class Accounts:
         return token, csrf
 
     def create_job(self, user, body, payload, seconds):
-        content = json.dumps(body, sort_keys=True, ensure_ascii=False)
+        fingerprint=dict(body)
+        for key in ('script_id','project_id','scene_id','asset_key','images'):
+            if not fingerprint.get(key):fingerprint.pop(key,None)
+        content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
         cost = seconds * 2
         with self.transaction() as db:
@@ -175,7 +178,7 @@ class Accounts:
                 if existing['body_hash'] != body_hash:
                     raise HTTPException(409, '重复提交标识对应的内容不同，请重新提交')
                 return self.job_public(dict(existing))
-            active = db.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND status IN ('queued','submitting','running','review')", (user['id'],)).fetchone()[0]
+            active = db.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND status IN ('queued','preparing','submitting','running','review')", (user['id'],)).fetchone()[0]
             if active >= 30:
                 raise HTTPException(429, '待处理任务最多30个，请等待完成')
             job_id = secrets.token_hex(16)
@@ -184,12 +187,19 @@ class Accounts:
             db.execute('INSERT INTO jobs(id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,created_at,updated_at) '
                        "VALUES(?,?,?,?,?,?,?,?, 'queued',?,?)", (job_id, user['id'], body['idempotency_key'], body_hash,
                         body['workflow_id'], seconds, cost, json.dumps(payload, ensure_ascii=False), stamp, stamp))
+            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key') if body.get(key)}
+            if context:
+                db.execute('UPDATE jobs SET context_json=? WHERE id=?',(json.dumps(context),job_id))
             return self.job_public(dict(db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()))
 
     @staticmethod
     def job_public(row):
-        return {key: (json.loads(row[key]) if key == 'result' and row[key] else row[key]) for key in
-                ('id', 'workflow', 'seconds', 'cost', 'status', 'prompt_id', 'result', 'error', 'created_at', 'updated_at')}
+        result={key: (json.loads(row[key]) if key=='result' and row[key] else row[key]) for key in
+                ('id','workflow','seconds','cost','status','prompt_id','result','error','created_at','updated_at')}
+        result['context']=json.loads(row.get('context_json') or '{}')
+        result['node_id']=row.get('node_id')
+        result['wait_reason']=row.get('wait_reason')
+        return result
 
     def finish(self, job_id, success, result=None, error=None):
         with self.transaction() as db:
@@ -280,10 +290,15 @@ class StatusInput(Input):
 
 
 class Generation(Input):
+    asset_key: str | None = Field(default=None,max_length=64)
     workflow_id: str = Field(min_length=1, max_length=200)
     prompt: str = Field(min_length=1, max_length=20000)
     seconds: StrictInt = Field(default=5, ge=1, le=15)
     image: str | None = None
+    images: list[str] = Field(default_factory=list, max_length=9)
+    script_id: str | None = None
+    project_id: str | None = None
+    scene_id: str | None = None
     aspect_ratio: str | None = Field(default=None, pattern=r'^(16:9 \(Widescreen\)|9:16 \(Portrait Widescreen\)|1:1 \(Square\))$')
     megapixels: float | None = Field(default=None, ge=0.15, le=2)
     idempotency_key: str = Field(min_length=8, max_length=100)
@@ -295,6 +310,8 @@ class Runtime:
         self.catalog = json.loads(Path(catalog).read_text()) if Path(catalog).exists() else []
         self.wake = threading.Event()
         self.stop = threading.Event()
+        from studio_gpu_pool import Fleet
+        self.fleet = Fleet(self)
 
     def upstream(self, path, payload=None, timeout=60):
         request = urllib.request.Request(self.panel + path,
@@ -304,10 +321,19 @@ class Runtime:
             return json.load(response)
 
     def prepare(self, body, user):
+        if hasattr(self,'operations'):self.operations.allow_generation(body.workflow_id)
         plan = next((item for item in self.catalog if item['id'] == body.workflow_id), None)
         if not plan:
             raise HTTPException(422, '该工作流尚未开放积分生成，请选择已接入的工作流')
-        if plan.get('reference_required') and not body.image:
+        dependency=None
+        if hasattr(self,'director'):body,dependency=self.director.submission(body,user,plan)
+        requested_images = body.images or ([body.image] if body.image else [])
+        if hasattr(self, 'canvas'):
+            self.canvas.validate_context(user['id'], body.model_dump())
+            resolved_images=[self.reference_value(user['id'], value) for value in requested_images]
+        else:
+            resolved_images=requested_images
+        if plan.get('reference_required') and not any(resolved_images) and not dependency:
             raise HTTPException(422, '此工作流需要参考图，请先上传或选择U03文生视频')
         template = json.loads(json.dumps(plan['workflow_template']))
         config = template['_api_config']
@@ -321,16 +347,24 @@ class Runtime:
             alias = config.get('apiNames', {}).get(key, field)
             value = values.get(alias, config.get('formValues', {}).get(key))
             if field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
-                value = (body.image or '') if ('image' in field and not refs) else ''
+                match=re.fullmatch(r'ref_image_(\d+)',alias)
+                index=int(match[1]) if match else 0
+                value=resolved_images[index] if 'image' in field and index<len(resolved_images) else ''
                 refs.append(key)
-                if value and not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], value)):
+                if value and not self.fleet.configured and not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], value)):
                     raise HTTPException(403, '参考素材不属于当前账号，请重新上传')
                 if not value and not field.startswith('ref_'):
                     raise HTTPException(422, '此工作流需要参考图，请先上传')
             elif field in ('prompt', 'text', 'positive') and not prompt_set:
                 value, prompt_set = body.prompt, True
-            if not plan.get('duration_key') and field in ('aspect_ratio', 'megapixels'):
-                value = getattr(body, field) if getattr(body, field) is not None else value
+            if field=='aspect_ratio' and body.aspect_ratio is not None:value=body.aspect_ratio
+            if not plan.get('duration_key') and field=='megapixels' and body.megapixels is not None:value=body.megapixels
+            if plan.get('duration_key') and alias in ('param_4','param_5') and body.aspect_ratio:
+                import math
+                ratio={'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[body.aspect_ratio]
+                width=round(math.sqrt(1024*1024*.4*ratio)/32)*32
+                height=round(math.sqrt(1024*1024*.4/ratio)/32)*32
+                value=width if alias=='param_4' else height
             if plan.get('duration_key') == key:
                 value = str(body.seconds) if isinstance(value, str) else body.seconds
             values[alias] = value
@@ -339,13 +373,15 @@ class Runtime:
         if not prompt_set:
             raise HTTPException(422, '此工作流的提示词字段尚未接入')
         for key in plan.get('image_slots', []):
-            if not body.image:
+            if config.get('enabledParams',{}).get(key):
+                continue
+            if not resolved_images:
                 raise HTTPException(422, '此工作流需要参考图，请先上传')
-            if not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], body.image)):
+            if not self.fleet.configured and not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], resolved_images[0])):
                 raise HTTPException(403, '参考图不属于当前账号')
             node, field = key.split(':', 1)
-            template[node]['inputs'][field] = body.image
-            config.setdefault('formValues', {})[key] = body.image
+            template[node]['inputs'][field] = resolved_images[0]
+            config.setdefault('formValues', {})[key] = resolved_images[0]
         duration = plan.get('duration_key')
         if duration:
             node, field = duration.split(':', 1)
@@ -354,8 +390,10 @@ class Runtime:
             config['formValues'][duration] = value
             values[config.get('apiNames', {}).get(duration, field)] = value
         seconds = body.seconds if duration else 0
-        return {'workflow_id': plan.get('submit_workflow_id', plan['id']), 'workflow_template': template,
-                'input_values': values, 'source': 'api', 'client_id': 'lichtv-' + user['id']}, seconds
+        payload={'workflow_id': plan.get('submit_workflow_id', plan['id']), 'workflow_template': template,
+                'input_values': values, 'source': 'api', 'client_id': 'lichtv-' + user['id']}
+        if dependency:payload['_lichtv_dependency']=dependency
+        return payload, seconds
 
     def publish(self, job, result):
         def transform(value):
@@ -364,69 +402,19 @@ class Runtime:
             if isinstance(value, dict):
                 return {key: transform(item) for key, item in value.items()}
             if isinstance(value, str) and (value.startswith('/output/') or value.startswith('/api/comfy/view')):
-                media = self.accounts.media(job['user_id'], value, 'output', job['id'])
+                media = self.fleet.register_media(job, value) if job.get('node_id') else self.accounts.media(job['user_id'], value, 'output', job['id'])
                 return '/studio-api/accounts/media/' + media['id']
             return value
         return transform(result)
 
+    def reference_value(self, user_id, value):
+        return self.canvas.authorized_reference(user_id,value) if self.fleet.configured else self.canvas.resolve_reference(user_id,value)
+
+    def open_media(self, media, headers=None):
+        return self.fleet.open_media(media,headers)
+
     def worker(self):
-        # A crash between submission and storing prompt_id is deliberately held
-        # for review; replaying would risk a second paid GPU execution.
-        with self.accounts.transaction() as db:
-            db.execute("UPDATE jobs SET status='review',error='提交时服务重启，需管理员核对GPU任务后处理' WHERE status='submitting'")
-        while not self.stop.is_set():
-            try:
-                rows = self.accounts.rows("SELECT * FROM jobs WHERE status='running' ORDER BY created_at LIMIT 1")
-                if not rows:
-                    queue = self.upstream('/api/comfy/proxy/queue')
-                    if queue.get('queue_running') or queue.get('queue_pending'):
-                        self.stop.wait(3)
-                        continue
-                    # Review holds block later work until the ambiguous GPU
-                    # submission is reconciled, preventing duplicate dispatch.
-                    with self.accounts.transaction() as db:
-                        if db.execute("SELECT 1 FROM jobs WHERE status IN ('submitting','review')").fetchone():
-                            job = None
-                        else:
-                            row = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created_at,id LIMIT 1").fetchone()
-                            job = dict(row) if row else None
-                            if job:
-                                db.execute("UPDATE jobs SET status='submitting',updated_at=? WHERE id=?", (time.time(), job['id']))
-                    if job:
-                        try:
-                            response = self.upstream('/api/workflow/generate', json.loads(job['payload']), timeout=180)
-                            prompt_id = response.get('prompt_id')
-                            if not prompt_id:
-                                if response.get('error') or response.get('success') is False:
-                                    self.accounts.finish(job['id'], False, error='生成服务拒绝了任务')
-                                else:
-                                    self.review(job['id'], '生成服务未返回任务号，需核对GPU队列')
-                            else:
-                                with self.accounts.transaction() as db:
-                                    db.execute("UPDATE jobs SET status='running',prompt_id=?,updated_at=? WHERE id=?", (prompt_id, time.time(), job['id']))
-                        except urllib.error.HTTPError as error:
-                            if 400 <= error.code < 500:
-                                self.accounts.finish(job['id'], False, error=f'生成服务拒绝请求（HTTP {error.code}），积分已退回')
-                            else:
-                                self.review(job['id'], '提交响应异常，需核对GPU队列')
-                        except Exception:
-                            self.review(job['id'], '提交连接中断，需核对GPU队列；积分暂保留')
-                else:
-                    job = rows[0]
-                    result = self.upstream('/api/workflow/result?prompt_id=' + urllib.parse.quote(job['prompt_id']))
-                    if result.get('error') or result.get('status') in ('failed', 'error'):
-                        self.accounts.finish(job['id'], False, error='工作流执行失败，积分已退回')
-                    elif result.get('pending') is False:
-                        outputs = result.get('results') or result.get('outputs')
-                        if outputs:
-                            self.accounts.finish(job['id'], True, self.publish(job, result))
-                        else:
-                            self.accounts.finish(job['id'], False, error='任务没有产出文件，积分已退回')
-            except Exception:
-                # Transient tunnel/poll errors do not cancel a running GPU task.
-                pass
-            self.wake.wait(3)
-            self.wake.clear()
+        self.fleet.work()
 
     def review(self, job_id, reason):
         with self.accounts.transaction() as db:
@@ -436,6 +424,8 @@ class Runtime:
 def install(app, root, panel, catalog=None, start_worker=True):
     accounts = Accounts(root)
     runtime = Runtime(accounts, panel, catalog or Path(root) / 'workflow-catalog.json')
+    if start_worker:
+        runtime.fleet.acquire()
     app.state.accounts, app.state.account_runtime = accounts, runtime
 
     def user(request):
@@ -490,6 +480,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
 
     @app.post('/accounts/register')
     def register(body: Credentials, request: Request):
+        if not app.state.operations.config().get('registration_open',True):raise HTTPException(403,'当前暂停新用户注册')
         accounts.limit('register:' + (request.headers.get('x-real-ip') or request.client.host), 10, 3600)
         return session_response(request, accounts.register(body.username, body.password))
 
@@ -609,7 +600,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
     def jobs(request: Request):
         account = user(request)
         return {'items': [accounts.job_public(row) for row in accounts.rows('SELECT * FROM jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (account['id'],))],
-                'queue_size': accounts.rows("SELECT count(*) AS n FROM jobs WHERE status IN ('queued','running','submitting','review')")[0]['n']}
+                'queue_size': accounts.rows("SELECT count(*) AS n FROM jobs WHERE status IN ('queued','preparing','running','submitting','review')")[0]['n']}
 
     @app.post('/accounts/jobs/{job_id}/cancel')
     def cancel(job_id: str, request: Request):
@@ -645,33 +636,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
     @app.post('/accounts/upload')
     async def upload(request: Request, file: UploadFile = File(...)):
         account = user(request)
-        content = await file.read(20 * 1024 * 1024 + 1)
-        extension = Path(file.filename or '').suffix.lower()
-        if len(content) > 20 * 1024 * 1024 or extension not in ('.png', '.jpg', '.jpeg', '.webp'):
-            raise HTTPException(422, '请上传20MiB以内的PNG、JPG或WebP参考图')
-        from PIL import Image
-        import io
-        try:
-            with Image.open(io.BytesIO(content)) as image:
-                image.verify()
-        except Exception:
-            raise HTTPException(422, '无法读取该图片') from None
-        filename = 'lichtv_' + account['id'] + '_' + secrets.token_hex(12) + extension
-        boundary = 'LichTV' + secrets.token_hex(16)
-        data = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()
-                + content + f'\r\n--{boundary}--\r\n'.encode())
-        req = urllib.request.Request(runtime.panel + '/api/comfy/upload/file', data=data,
-                                     headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
-        try:
-            with urllib.request.urlopen(req, timeout=120) as response:
-                result = json.load(response)
-        except Exception:
-            raise HTTPException(502, '参考图上传失败，请检查GPU连接') from None
-        name = (result.get('subfolder', '').strip('/') + '/' + result['name']).lstrip('/')
-        # Input references are intentionally stored as the exact Comfy filename.
-        with accounts.transaction() as db:
-            db.execute("INSERT INTO media VALUES(?,?,?,'input',NULL)", (secrets.token_hex(16), account['id'], name))
-        return {'name': name}
+        return app.state.canvas.upload(account['id'],file.filename,await file.read(20*1024*1024+1))
 
     @app.get('/accounts/media/{media_id}')
     def download_media(media_id: str, request: Request):
@@ -679,9 +644,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
         rows = accounts.rows("SELECT * FROM media WHERE id=? AND user_id=? AND kind='output'", (media_id, account['id']))
         if not rows:
             raise HTTPException(404, '文件不存在')
-        req = urllib.request.Request(runtime.panel + media_path(rows[0]['path']), headers={key: request.headers[key] for key in ('range',) if key in request.headers})
         try:
-            response = urllib.request.urlopen(req, timeout=120)
+            response = runtime.open_media(rows[0],headers={key: request.headers[key] for key in ('range',) if key in request.headers})
         except Exception:
             raise HTTPException(502, '文件读取失败，请检查GPU连接') from None
         def chunks():
@@ -698,10 +662,25 @@ def install(app, root, panel, catalog=None, start_worker=True):
         # This is the only public bridge to the original panel. Graph submission,
         # concurrent/mirror APIs and raw Comfy prompt endpoints are never exposed.
         path = '/' + path
+        if request.method=='GET' and path=='/api/health':
+            return {'success':True,'status':'ok'}
+        if request.method in ('GET','PUT') and path.startswith('/api/h3-canvas/'):
+            account=user(request)
+            key=urllib.parse.unquote(path.removeprefix('/api/h3-canvas/'))
+            if request.method=='PUT':
+                raw=await request.body()
+                if len(raw)>16*1024*1024:raise HTTPException(413,'画布数据过大')
+                return app.state.canvas.put(account['id'],key,json.loads(raw))
+            return app.state.canvas.files(account['id'],str(request.base_url).rstrip('/')).get(key)
+        if request.method=='POST' and path=='/api/comfy/upload/file':
+            account=user(request)
+            form=await request.form();file=form.get('file')
+            if not hasattr(file,'read'):raise HTTPException(422,'请选择参考图片')
+            return app.state.canvas.upload(account['id'],file.filename,await file.read(20*1024*1024+1))
         if request.method == 'POST' and path == '/api/workflow/generate':
             account = user(request)
             body = await request.json()
-            if set(body) - {'workflow_id', 'input_values', 'source', 'client_id', 'idempotency_key'}:
+            if set(body) - {'workflow_id', 'input_values', 'source', 'client_id', 'idempotency_key', 'canvas_context'}:
                 raise HTTPException(422, '不接受客户端工作流模板，请使用服务端预设')
             plan = next((item for item in runtime.catalog if item['id'] == body.get('workflow_id')), None)
             if not plan:
@@ -714,6 +693,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
             if set(values) - allowed:
                 raise HTTPException(422, '包含未开放的工作流参数')
             prompt, image, seconds = '', None, 5
+            images={}
             options = {}
             for key, enabled in config['enabledParams'].items():
                 if not enabled:
@@ -726,26 +706,33 @@ def install(app, root, panel, catalog=None, start_worker=True):
                     prompt = values[alias]
                 if field.startswith('ref_image_') or field == 'image':
                     if values[alias]:
-                        if image:
-                            raise HTTPException(422, '当前账号入口一次支持一张参考图')
-                        image = values[alias]
-                if not plan.get('duration_key') and field in ('aspect_ratio', 'megapixels'):
+                        match=re.fullmatch(r'ref_image_(\d+)',alias)
+                        images[int(match[1]) if match else 0]=values[alias]
+                        image=values[alias] if image is None else image
+                if field=='aspect_ratio' or not plan.get('duration_key') and field=='megapixels':
                     options[field] = values[alias]
                 if key == plan.get('duration_key'):
                     seconds = values[alias]
+            if plan.get('duration_key') and 'param_4' in values and 'param_5' in values:
+                try:
+                    ratio=float(values['param_4'])/float(values['param_5'])
+                    options['aspect_ratio']=min({'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1},key=lambda key:abs({'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[key]-ratio))
+                except (TypeError,ValueError,ZeroDivisionError):raise HTTPException(422,'画幅参数不正确') from None
             try:
-                model = Generation(workflow_id=plan['id'], prompt=prompt, image=image, seconds=seconds, **options,
+                context=body.get('canvas_context') or {}
+                if not isinstance(context,dict) or set(context)-{'project_id','scene_id','script_id','asset_key'}:raise HTTPException(422,'画布关联格式不正确')
+                model = Generation(workflow_id=plan['id'], prompt=prompt, image=image, images=[images.get(index,'') for index in range(max(images,default=-1)+1)], seconds=seconds, **options, **context,
                                    idempotency_key=body.get('idempotency_key') or body.get('client_id') or secrets.token_hex(16))
             except ValueError:
                 raise HTTPException(422, '请检查提示词、秒数与参考图') from None
             payload, seconds = runtime.prepare(model, account)
             job = accounts.create_job(account, model.model_dump(), payload, seconds)
             runtime.wake.set()
-            return {'prompt_id': job['id'], 'metered': True, 'cost': job['cost']}
+            return {'success':True,'prompt_id': job['id'], 'metered': True, 'cost': job['cost']}
         if request.method != 'GET':
             raise HTTPException(403, '请使用积分生成入口，旧任务写入接口已关闭')
         if path == '/config.json':
-            return {'appName': 'LichTV', 'qqGroups': []}
+            return {'appName':'LichTV','qqGroups':[],'pages':{'zealman-h3canvas':True},'defaultPage':'system-management'}
         if path == '/api/comfy/status':
             try:
                 result = runtime.upstream(path)
@@ -764,11 +751,39 @@ def install(app, root, panel, catalog=None, start_worker=True):
             if job['status'] in ('failed', 'cancelled'):
                 return {'pending': False, 'error': job['error'] or '任务已取消'}
             return {'pending': True, 'status': job['status']}
-        if path == '/api/h3-canvas':
-            store = Path(root) / 'users' / account['id'] / 'canvas.json'
-            return json.loads(store.read_text()) if store.exists() else {'files': {'canvas': {'projects': []}}}
+        if path=='/api/h3-canvas':
+            return {'success':True,'files':app.state.canvas.files(account['id'],str(request.base_url).rstrip('/'))}
+        if path=='/api/concurrent/input-assets':
+            return {'success':True,'assets':app.state.canvas.assets(account['id']) if request.query_params.get('type','image')=='image' else []}
+        if path=='/api/comfy/view':
+            filename=request.query_params.get('filename','')
+            asset=app.state.canvas.asset(account['id'],filename)
+            return FileResponse(asset['local_file'],media_type='image/png') if asset.get('local_file') else Response(app.state.canvas.bytes(asset),media_type='image/png')
+        if path in ('/api/comfy/proxy/queue','/api/comfy/queue-status'):
+            rows=accounts.rows("SELECT id,status FROM jobs WHERE user_id=? AND status IN ('queued','preparing','running','submitting','review')",(account['id'],))
+            return {'success':True,'busy':bool(rows),'queue_running':[[0,row['id']] for row in rows if row['status']!='queued'],'queue_pending':[[index,row['id']] for index,row in enumerate(rows) if row['status']=='queued']}
+        if path=='/api/comfy/proxy/history':
+            job_id=request.query_params.get('prompt_id')
+            rows=accounts.rows('SELECT * FROM jobs WHERE id=? AND user_id=?',(job_id,account['id']))
+            if not rows:return {}
+            job=rows[0]
+            return {job_id:{'status':{'completed':job['status'] in ('done','failed','cancelled'),'status_str':'error' if job['status'] in ('failed','cancelled') else 'success' if job['status']=='done' else 'running','messages':[]},'outputs':{}}}
+        if path=='/api/tasks/stats':
+            rows=accounts.rows('SELECT status,COUNT(*) AS count FROM jobs WHERE user_id=? GROUP BY status',(account['id'],))
+            return {'success':True,'stats':{'total':sum(row['count'] for row in rows),'byStatus':{row['status']:row['count'] for row in rows},'bySource':{}}}
+        if path.startswith('/api/tasks/'):
+            job_id=path.removeprefix('/api/tasks/')
+            rows=accounts.rows('SELECT * FROM jobs WHERE id=? AND user_id=?',(job_id,account['id']))
+            return {'success':True,'task':None if not rows else {'id':job_id,'prompt_id':job_id,'status':rows[0]['status'],'progress':0}}
+        if path=='/api/gpu/info':
+            try:
+                raw=runtime.upstream(path)
+                return {key:raw.get(key) for key in ('gpuName','isRTX5090','gpuSeries','estimatedTime','hasGPU','detectFailed')}
+            except Exception:return {'gpuName':'','hasGPU':False,'detectFailed':True}
+        if path=='/api/comfy/proxy/system_stats':return {'devices':[]}
+        if path=='/api/comfy/version':return {'version':'unknown'}
         if path == '/api/workflow/list':
-            return {'workflows': [{'id': item['id'], 'name': item['id'], 'category': item['category']} for item in runtime.catalog]}
+            return {'success':True,'workflows': [{'id': item['id'], 'name': item['id'], 'category': item['category']} for item in runtime.catalog]}
         if path.startswith('/api/workflow/config/'):
             workflow_id = urllib.parse.unquote(path.removeprefix('/api/workflow/config/'))
             plan = next((item for item in runtime.catalog if item['id'] == workflow_id), None)
@@ -778,13 +793,26 @@ def install(app, root, panel, catalog=None, start_worker=True):
             return {'items': []}
         raise HTTPException(403, '该接口未向用户开放，请使用账号内的创作入口')
 
+    from studio_canvas import install as install_canvas
+    install_canvas(app,accounts,runtime,user)
+    from studio_story import install as install_story
+    install_story(app,accounts,runtime,user)
+    from studio_director import install as install_director
+    install_director(app,accounts,runtime,user)
+    from studio_operations import install as install_operations
+    install_operations(app,accounts,runtime,user)
+    from studio_gpu_pool import install as install_gpu_pool
+    install_gpu_pool(app,runtime,user)
+    from studio_runs import install as install_runs
+    install_runs(app,accounts,runtime,user,start_worker)
+
     from studio_payments import install as install_payments
     install_payments(app, accounts, user, admin, start_worker=start_worker)
 
     if start_worker:
         @app.on_event('startup')
         def start():
-            threading.Thread(target=runtime.worker, name='lichtv-metered-gpu', daemon=True).start()
+            runtime.fleet.start()
 
         @app.on_event('shutdown')
         def stop():

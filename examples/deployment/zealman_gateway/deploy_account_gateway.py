@@ -37,16 +37,20 @@ def main():
     backup = Path('/data/zealman-gateway/backups') / ('accounts-' + stamp)
     backup.mkdir(mode=0o700)
     data, app = base / 'data', base / 'app'
-    modules = ['studio_api.py', 'studio_accounts.py', 'studio_payments.py', 'configure_account_gateway.py']
+    modules = ['studio_api.py', 'studio_accounts.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'configure_account_gateway.py']
     for name in modules:
         if (app / name).exists():
             shutil.copy2(app / name, backup / name)
+    if (app / 'story_skills').exists():
+        shutil.copytree(app / 'story_skills', backup / 'story_skills')
     if (data / 'accounts.sqlite3').exists():
         with sqlite3.connect(data / 'accounts.sqlite3') as source, sqlite3.connect(backup / 'accounts.sqlite3') as target:
             source.backup(target)
-    for name in ['workspace.json', 'workflow-catalog.json']:
+    for name in ['workspace.json', 'workflow-catalog.json', 'gpu-nodes.json']:
         if (data / name).exists():
             shutil.copy2(data / name, backup / name)
+    if (data / 'node-catalogs').exists():
+        shutil.copytree(data / 'node-catalogs', backup / 'node-catalogs')
     links = [Path('/data/liancheng-panel/current'), Path('/data/www/lichtv/current')]
     previous = [str(link.resolve()) for link in links]
     releases = [Path('/data/liancheng-panel/releases') / ('accounts-' + stamp),
@@ -148,6 +152,8 @@ def main():
         for name in modules:
             if (backup / name).exists():
                 shutil.copy2(backup / name, app / name)
+        if (backup / 'story_skills').exists():
+            shutil.copytree(backup / 'story_skills', app / 'story_skills', dirs_exist_ok=True)
         subprocess.run(['systemctl', 'restart', 'lichtv-studio'], check=True)
         subprocess.run(['nginx', '-t'], check=True)
         subprocess.run(['systemctl', 'reload', 'nginx'], check=True)

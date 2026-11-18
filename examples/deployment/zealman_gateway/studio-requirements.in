@@ -6,3 +6,4 @@ pyJianYingDraft>=0.2.5,<0.4
 Pillow>=11,<13
 cryptography>=46,<49
 qrcode>=8,<9
+imageio-ffmpeg>=0.6,<0.7

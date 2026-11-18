@@ -1,0 +1,147 @@
+"""Director contract, real frame extraction, pipeline persistence and roles."""
+import io,json
+from pathlib import Path
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from test_studio_story import env,project_for,provider,mocked
+from test_studio_canvas import plan
+from studio_canvas import REFERENCE_WORKFLOW,TEXT_WORKFLOW
+from studio_accounts import Generation,COOKIE
+from studio_director import SECTIONS,parse_jsonl,STYLES
+from studio_operations import create_software_admin
+from studio_runs import RunInput
+
+
+def full_prompt():
+    return '\n'.join(k+':\n'+({'subject_definitions':'<Subject 1> is @母亲 from <Picture 1>.','summary':'[reference generation] @母亲 waits.','retention_analysis':'<Subject 1>: fully_preserved - identity remains stable.','detailed_description':'[Shot 1] @母亲 hears a sound, raises her eyes and says, [Chinese] 吃了再走吧。','overall_soundscape':'Quiet room tone.','non_diegetic_music':'N/A'}[k]) for k in SECTIONS)
+
+
+def prepared(one,studio):
+    script,project=project_for(one)
+    asset={'key':'mother','kind':'character','name':'母亲','description':'灰色短发，深蓝毛衣'}
+    one.put('/production/projects/'+project['id']+'/assets',json={'items':[asset]})
+    return script,studio.app.state.canvas.project(one.get('/accounts/me').json()['user']['id'],project['id'])
+
+
+def test_director_jsonl_contract_style_and_original_dialogue(env):
+    one,two,studio,monkeypatch=env;provider(one);script,project=prepared(one,studio)
+    one.put('/production/projects/'+project['id']+'/style',json={'style_id':'ink'})
+    text=json.dumps({'type':'character','name':'母亲','desc':'灰色短发'},ensure_ascii=False)+'\n'+json.dumps({'no':1,'duration':5,'prompt':full_prompt()},ensure_ascii=False)
+    calls=mocked(studio,monkeypatch,text)
+    result=one.post('/production/storyboard',json={'project_id':project['id'],'skill_id':'h3-storyboard-director','shot_count':2})
+    assert result.status_code==200,result.text
+    project=result.json()['project'];prompt=project['nodes'][0]['prompt']
+    assert '吃了再走吧。' in prompt and '@母亲' in prompt
+    assert project['nodes'][0]['asset_keys']==['mother']
+    assert project['visual_style']['prompt'] in prompt and project['director_skill']=='h3-storyboard-director'
+    assert 'JSONL' in calls[0][1]['messages'][0]['content']
+    assert len(one.get('/production/styles').json()['items'])>=10
+    assert two.put('/production/projects/'+project['id']+'/style',json={'style_id':'ink'}).status_code==404
+    for bad in [text.replace('"no": 1','"no": 2'),text.replace('subject_definitions:', 'bad:'),text.replace('@母亲','@陌生人')]:
+        with pytest.raises(HTTPException):parse_jsonl(bad,project,2)
+
+
+def test_continuity_waits_extracts_real_frame_and_updates_ninth_slot(env,monkeypatch):
+    one,two,studio,_=env;script,project=prepared(one,studio)
+    runtime=studio.app.state.account_runtime;accounts=studio.app.state.accounts
+    reference=plan(REFERENCE_WORKFLOW,True,True)
+    for config in [reference['workflow_template']['_api_config']]:
+        config['enabledParams']['1:ref_image_8']=True;config['apiNames']['1:ref_image_8']='ref_image_8'
+    reference['input_values']['ref_image_8']='';reference['workflow_template']['1']['inputs']['ref_image_8']=''
+    runtime.catalog.append(reference)
+    user=one.get('/accounts/me').json()['user']
+    source,target=project['nodes']
+    assert one.put(f"/production/projects/{project['id']}/shots/{source['id']}/continuity",json={'enabled':True,'source_node_id':target['id']}).status_code==422
+    assert one.put(f"/production/projects/{project['id']}/shots/{target['id']}/continuity",json={'enabled':True,'frame':'last'}).status_code==200
+    parent=accounts.create_job(user,{'workflow_id':TEXT_WORKFLOW,'prompt':'one','idempotency_key':'first-video-one','project_id':project['id'],'scene_id':source['id']},{},5)
+    with accounts.transaction() as db:db.execute("INSERT INTO media VALUES(?,?,?,'input',NULL)",('f'*32,user['id'],'owned-reference.png'))
+    model=Generation(workflow_id=REFERENCE_WORKFLOW,prompt='second scene',images=['','owned-reference.png']+['']*7,project_id=project['id'],scene_id=target['id'],idempotency_key='second-video-one')
+    payload,seconds=runtime.prepare(model,user);assert payload['_lichtv_dependency']['source_job_id']==parent['id']
+    assert payload['input_values']['ref_image_0']=='' and payload['input_values']['ref_image_1']=='owned-reference.png'
+    child=accounts.create_job(user,model.model_dump(),payload,seconds)
+    row=accounts.rows('SELECT * FROM jobs WHERE id=?',(child['id'],))[0]
+    assert runtime.director.ready(row) is False
+    parentrow=accounts.rows('SELECT * FROM jobs WHERE id=?',(parent['id'],))[0]
+    accounts.finish(parent['id'],True,runtime.publish(parentrow,{'results':[{'type':'video','url':'/output/sample.mp4'}]}))
+    sample=Path(__file__).resolve().parents[3]/'assets/benchmarks/lichtv-2026-11-15/samples/home-u00.mp4'
+    class Upload(io.BytesIO):
+        def __enter__(self):return self
+    def response(request,*args,**kwargs):
+        return Upload(b'{"name":"owned-frame.png"}') if hasattr(request,'data') and request.data else sample.open('rb')
+    monkeypatch.setattr('urllib.request.urlopen',response)
+    assert runtime.director.ready(row) is True
+    ready=json.loads(accounts.rows('SELECT payload FROM jobs WHERE id=?',(child['id'],))[0]['payload'])
+    assert '_lichtv_dependency' not in ready and ready['input_values']['ref_image_8']=='owned-frame.png'
+    assert '<Picture 9>' in ready['input_values']['prompt']
+    frame=runtime.director.frame(user['id'],parent['id'],'last',0)
+    assert Path(frame['local_file']).read_bytes().startswith(b'\x89PNG')
+    assert runtime.director.frame(user['id'],parent['id'],'last',0)['id']==frame['id']
+    random=runtime.director.frame(user['id'],parent['id'],'random',23)
+    assert random['source_key'].endswith(':random:23')
+    assert two.post('/production/jobs/'+parent['id']+'/frame',json={'frame':'last'}).status_code==409
+
+
+def test_failed_continuity_parent_refunds_only_child_once(env):
+    one,two,studio,_=env;script,project=project_for(one);accounts=studio.app.state.accounts;user=one.get('/accounts/me').json()['user'];runtime=studio.app.state.account_runtime
+    parent=accounts.create_job(user,{'workflow_id':TEXT_WORKFLOW,'prompt':'one','idempotency_key':'parent-failed'},{},5)
+    child=accounts.create_job(user,{'workflow_id':REFERENCE_WORKFLOW,'prompt':'two','idempotency_key':'child-failed'},{'_lichtv_dependency':{'source_job_id':parent['id']}},5)
+    accounts.finish(parent['id'],False)
+    row=accounts.rows('SELECT * FROM jobs WHERE id=?',(child['id'],))[0]
+    assert runtime.director.ready(row) is False and runtime.director.ready(row) is False
+    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+
+
+def test_paused_run_cannot_resume_over_another_active_run(env):
+    one,two,studio,_=env;script,project=prepared(one,studio);provider(one)
+    first=one.post('/production/runs',json={'project_id':project['id'],'idempotency_key':'resume-first-run'}).json()
+    assert one.post('/production/runs/'+first['id']+'/pause',json={}).status_code==200
+    second=one.post('/production/runs',json={'project_id':project['id'],'idempotency_key':'resume-second-run'}).json()
+    assert one.post('/production/runs/'+first['id']+'/resume',json={}).status_code==409
+    assert one.post('/production/runs/'+second['id']+'/pause',json={}).status_code==200
+    assert one.post('/production/runs/'+first['id']+'/resume',json={}).status_code==200
+
+
+def test_software_admin_excludes_billing_and_has_no_signup_bonus(env):
+    one,two,studio,_=env;accounts=studio.app.state.accounts
+    before=accounts.rows("SELECT value FROM counters WHERE name='registrations'")[0]['value']
+    created=create_software_admin(accounts,'software-operator','private-long-password')
+    assert created['role']=='software_admin' and created['credits']==0 and created['signup_seq'] is None
+    assert accounts.rows("SELECT value FROM counters WHERE name='registrations'")[0]['value']==before
+    client=TestClient(studio.app);token,csrf=accounts.new_session(created['id']);client.cookies.set(COOKIE,token);client.headers['X-LichTV-CSRF']=csrf
+    assert client.get('/software/admin').status_code==200
+    assert client.get('/accounts/admin').status_code==403
+    body={'text_base_url':'https://example.com/v1','text_model':'sample-text','text_api_key':'do-not-leak','generation_paused':True}
+    assert client.put('/software/admin',json=body).status_code==200
+    assert 'do-not-leak' not in client.get('/software/admin').text
+    assert 'do-not-leak' not in one.get('/library').text
+    assert one.get('/library').json()['defaults']['text']['provider_id']=='platform-text'
+    assert one.post('/accounts/jobs',json={'workflow_id':TEXT_WORKFLOW,'prompt':'test','idempotency_key':'paused-request'}).status_code==503
+    assert one.get('/software/admin').status_code==403
+
+
+def test_one_click_run_persists_and_stops_at_storyboard(env):
+    one,two,studio,_=env;script,project=prepared(one,studio);user=one.get('/accounts/me').json()['user']
+    # Reuse prepared assets and storyboard; no text/GPU fixture call is needed.
+    one.put('/production/projects/'+project['id']+'/shots',json={'shots':[{'prompt':'母亲等待','asset_keys':[]}]})
+    studio.app.state.story.mutate(user['id'],project['id'],lambda p:p['production_assets'][0].update(image_ids=['already-prepared']))
+    body={'project_id':project['id'],'stop_after':'storyboard','idempotency_key':'persistent-run-one'}
+    response=one.post('/production/runs',json=body);assert response.status_code==200,response.text
+    run=response.json();runner=studio.app.state.production_runs
+    assert one.post('/production/runs',json=body).json()['id']==run['id']
+    assert two.post('/production/runs/'+run['id']+'/pause',json={}).status_code==404
+    for _ in range(5):runner.tick(run['id'])
+    result=one.get('/production/runs').json()['items'][0]
+    assert result['status']=='done' and result['stage']=='video'
+    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+
+
+def test_one_click_credit_ceiling_blocks_paid_jobs(env):
+    one,two,studio,_=env;script,project=prepared(one,studio);user=one.get('/accounts/me').json()['user']
+    one.put('/production/projects/'+project['id']+'/shots',json={'shots':[{'prompt':'母亲等待','seconds':5,'asset_keys':[]}]})
+    studio.app.state.story.mutate(user['id'],project['id'],lambda p:p['production_assets'][0].update(image_ids=['already-prepared']))
+    run=one.post('/production/runs',json={'project_id':project['id'],'max_video_credits':1,'idempotency_key':'credit-cap-one'}).json()
+    for _ in range(6):studio.app.state.production_runs.tick(run['id'])
+    result=one.get('/production/runs').json()['items'][0]
+    assert result['status']=='error' and '超过' in result['state']['error']
+    assert one.get('/accounts/jobs').json()['items']==[]

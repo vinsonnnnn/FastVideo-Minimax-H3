@@ -1,0 +1,307 @@
+"""H3 JSONL contract, project style, and frame-dependent video submission."""
+import hashlib
+import json
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+import urllib.request
+
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, Field
+
+from studio_canvas import REFERENCE_WORKFLOW, TEXT_WORKFLOW
+
+DIRECTOR_ID='h3-storyboard-director'
+SECTIONS=('subject_definitions','summary','retention_analysis','detailed_description','overall_soundscape','non_diegetic_music')
+STYLE_ROWS=[
+ ('cinematic','写实电影','Live-action realism, natural skin, motivated soft light, restrained color, smooth camera movement.'),
+ ('xuanhuan','新中式玄幻CG','Chinese fantasy realistic CG, sculpted light, detailed fabrics, tactile surfaces, controlled atmospheric depth.'),
+ ('period','古装写实','Period-film realism, muted earth colors, woven fabrics, window light, measured camera movement.'),
+ ('anime','二维动画','Hand-drawn animation, clean contours, cel shading, expressive poses, consistent painted backgrounds.'),
+ ('toon3d','三维动画','Stylized 3D animation, rounded forms, tactile materials, soft bounce light, readable character motion.'),
+ ('ink','水墨国风','Ink-wash animation, rice-paper texture, restrained monochrome, flowing brush edges, layered depth.'),
+ ('watercolor','水彩绘本','Watercolor illustration, visible paper grain, translucent washes, soft edges, gentle layered motion.'),
+ ('stopmotion','定格纸偶','Handcrafted stop-motion, cut-paper surfaces, miniature sets, tactile shadows, deliberate pose changes.'),
+ ('noir','黑白悬疑','Monochrome noir, directional hard light, deep shadows, geometric framing, restrained motion.'),
+ ('retro','复古胶片','Retro film texture, warm highlights, subtle grain, softened contrast, steady observational framing.'),
+ ('scifi','科幻霓虹','Science-fiction realism, cool architecture, selective neon accents, coherent reflections, deliberate camera paths.'),
+ ('documentary','生活纪实','Observational realism, available light, honest textures, natural color, subtle handheld movement.'),
+ ('commercial','商业广告','Product-focused realism, clean surfaces, precise highlights, balanced color, controlled camera movement.')]
+STYLES=[{'id':key,'name':name,'prompt':prompt} for key,name,prompt in STYLE_ROWS]
+
+
+def style_for(project):
+    return project.get('visual_style') or dict(STYLES[0])
+
+
+def director_prompt(style):
+    source=(Path(__file__).parent/'story_skills'/DIRECTOR_ID/'references/director-source.txt').read_text(encoding='utf-8-sig').replace('\\r\\n','\n')
+    source=re.sub(r'^画风：.*', '画风：'+style['prompt']+'。不要背景音乐，不得修改删减剧情',source,count=1)
+    return source+'\n应用约束：资产只能引用提供清单中的别名，不新增剧情人物。未提供媒体的外观描述属于文字设定，不得声称已经观察附件。只输出JSONL。'
+
+
+def aliases(project):
+    result={}
+    for index,item in enumerate(project.get('production_assets',[])):
+        alias=re.sub(r'[\s(),，/\\@]','',item['name']) or 'Asset'+str(index+1)
+        while alias in result:alias+='_'+str(index+1)
+        result[alias]=item
+    return result
+
+
+def split_sections(prompt):
+    matches=list(re.finditer(r'(?m)^('+ '|'.join(SECTIONS)+r')\s*:',prompt))
+    if [m[1] for m in matches]!=list(SECTIONS):raise HTTPException(422,'每张提示词必须包含顺序固定的六段H3格式')
+    values={m[1]:prompt[m.end():matches[i+1].start() if i+1<len(matches) else len(prompt)].strip() for i,m in enumerate(matches)}
+    if any(not text for text in values.values()):raise HTTPException(422,'H3六段内容不能为空')
+    if '[Shot 1]' not in values['detailed_description']:raise HTTPException(422,'详细描述需包含[Shot 1]')
+    return values
+
+
+def join_sections(values):return '\n\n'.join(key+':\n'+values[key] for key in SECTIONS)
+
+
+def normalized_prompt(prompt,project):
+    values=split_sections(prompt)
+    detail=values['detailed_description'];detail=detail[detail.index('[Shot 1]'):]
+    values['detailed_description']='Visual style: '+style_for(project)['prompt']+'\n'+detail
+    values['non_diegetic_music']='N/A'
+    return join_sections(values)
+
+
+def parse_jsonl(text,project,limit):
+    mapping=aliases(project);rows=[];seen_cards=False;defined=set();shots=[]
+    for line in text.splitlines():
+        if not line.strip():continue
+        try:row=json.loads(line)
+        except ValueError:raise HTTPException(502,'导演Skill未返回合法JSONL，原分镜已保留') from None
+        if not isinstance(row,dict):raise HTTPException(502,'JSONL每行须为对象')
+        if 'type' in row:
+            if seen_cards or set(row)-{'type','name','desc','aliases'} or row.get('type') not in ('character','scene','prop'):
+                raise HTTPException(502,'资产行格式或顺序不正确')
+            name=row.get('name')
+            if name not in mapping or name in defined or not isinstance(row.get('desc'),str):raise HTTPException(502,'资产名必须唯一并匹配已有资产清单')
+            expected={'character':'character','location':'scene','prop':'prop'}[mapping[name]['kind']]
+            if row['type']!=expected:raise HTTPException(502,'导演资产类型与清单不一致')
+            defined.add(name);rows.append(row);continue
+        seen_cards=True
+        if set(row)!={'no','duration','prompt'} or type(row.get('no')) is not int or row['no']!=len(shots)+1 or type(row.get('duration')) is not int or not 1<=row['duration']<=15 or not isinstance(row.get('prompt'),str):
+            raise HTTPException(502,'卡片编号须连续，时长须为1–15整数秒')
+        used=[]
+        remainder=row['prompt']
+        for name,item in sorted(mapping.items(),key=lambda pair:-len(pair[0])):
+            pattern=r'@'+re.escape(name)+r'(?=$|[\s\W])'
+            if re.search(pattern,remainder):
+                if name not in defined:raise HTTPException(502,'卡片引用了未定义资产')
+                used.append(item['key']);remainder=re.sub(pattern,'',remainder)
+        if '@' in remainder:raise HTTPException(502,'卡片含未知资产引用')
+        if len(used)>9:raise HTTPException(502,'单镜头最多9项资产参考')
+        try:prompt=normalized_prompt(row['prompt'],project)
+        except HTTPException as error:raise HTTPException(502,error.detail) from None
+        shots.append({'title':'镜头'+str(row['no']),'prompt':prompt,'seconds':row['duration'],'asset_keys':used})
+    if not shots or len(shots)>limit:raise HTTPException(502,'卡片数量为空或超过本批上限')
+    return rows,shots
+
+
+class StyleInput(BaseModel):
+    style_id:str
+    custom_prompt:str=Field(default='',max_length=2000)
+
+
+class ContinuityInput(BaseModel):
+    enabled:bool=False
+    source_node_id:str|None=None
+    frame:str=Field(default='last',pattern='^(last|random)$')
+    seed:int=Field(default=0,ge=0,le=2**31-1)
+
+
+class Director:
+    def __init__(self,app,runtime):self.app,self.runtime,self.canvas,self.accounts=app,runtime,runtime.canvas,runtime.accounts
+
+    def plan(self,account,body):
+        from studio_story import ShotSpec,completion_text
+        project=self.canvas.project(account['id'],body.project_id)
+        script=self.canvas.script(account['id'],project.get('script_id'))
+        if len(script['text'])>30000:raise HTTPException(400,'每批导演分镜限3万字，请按集拆分')
+        if not project.get('production_assets'):raise HTTPException(422,'请先建立资产清单')
+        provider,model=self.app.state.story.model(body)
+        material={'script':script['text'],'assets':[{'alias':name,**item} for name,item in aliases(project).items()], 'max_cards':body.shot_count,'target_seconds_per_card':body.seconds}
+        response=self.app.state.story.services['remote_json'](provider,'/chat/completions',{'model':model,'messages':[
+            {'role':'system','content':director_prompt(style_for(project))}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
+        rows,shots=parse_jsonl(completion_text(response),project,body.shot_count)
+        result=self.app.state.story.save_shots(account['id'],project['id'],[ShotSpec(**shot) for shot in shots],new_plan=True)
+        def stamp(p):p.update(director_skill=DIRECTOR_ID,director_jsonl=rows)
+        result=self.app.state.story.mutate(account['id'],project['id'],stamp)
+        return {'project':result}
+
+    def save_continuity(self,user_id,project_id,node_id,body):
+        def edit(project):
+            nodes=project['nodes'];index=next((i for i,n in enumerate(nodes) if n['id']==node_id),None)
+            if index is None:raise HTTPException(404,'镜头不存在')
+            source=body.source_node_id or (nodes[index-1]['id'] if index else None)
+            if body.enabled and not any(n['id']==source for n in nodes[:index]):raise HTTPException(422,'接续来源必须是当前镜头之前的镜头，不能循环依赖')
+            nodes[index]['continuity']={**body.model_dump(),'source_node_id':source}
+        return self.app.state.story.mutate(user_id,project_id,edit)
+
+    def submission(self,body,user,plan):
+        if not body.project_id:return body,None
+        project=self.canvas.project(user['id'],body.project_id)
+        node=next((n for n in project['nodes'] if n['id']==body.scene_id),None)
+        prompt=body.prompt
+        if plan.get('duration_key'):
+            if re.search(r'(?m)^subject_definitions:',prompt):prompt=normalized_prompt(prompt,project)
+            elif project.get('visual_style'):prompt+='\nVisual style: '+style_for(project)['prompt']+'\nNo background music.'
+        elif project.get('visual_style'):prompt+='\nVisual style: '+style_for(project)['prompt']
+        mapping=aliases(project)
+        # Asset handles remain editable in the UI; only the server translates
+        # them into model reference tags for this particular shot.
+        for name,item in sorted(mapping.items(),key=lambda pair:-len(pair[0])):
+            ordinal=next(i for i,a in enumerate(project.get('production_assets',[]),1) if a['key']==item['key'])
+            prompt=re.sub(r'@'+re.escape(name)+r'(?=$|[\s\W])','<Subject '+str(ordinal)+'>',prompt)
+        if node and node.get('asset_keys') and re.search(r'(?m)^subject_definitions:',prompt):
+            sections=split_sections(prompt);definitions=[];refs=node.get('images',[])
+            for key in node['asset_keys']:
+                spec=next((a for a in project.get('production_assets',[]) if a['key']==key),None)
+                if not spec:continue
+                subject=next(i for i,a in enumerate(project['production_assets'],1) if a['key']==key)
+                image_id=node.get('production_refs',{}).get(key)
+                slot=next((i for i,ref in enumerate(refs,1) if ref and ref.get('id')==image_id),None)
+                definitions.append('<Subject '+str(subject)+'> is '+spec['name']+(' whose identity and appearance are taken from <Picture '+str(slot)+'>.' if slot else ', described in the supplied story settings.'))
+            if definitions:sections['subject_definitions']='\n'.join(definitions);prompt=join_sections(sections)
+        updated=body.model_copy(update={'prompt':prompt});link=node.get('continuity',{}) if node and plan.get('duration_key') else {}
+        if not link.get('enabled'):return updated,None
+        nodes=project['nodes'];idx=nodes.index(node)
+        if not any(n['id']==link.get('source_node_id') for n in nodes[:idx]):raise HTTPException(422,'镜头接续来源无效，请重新选择')
+        images=body.images or ([body.image] if body.image else [])
+        # Reused preview frames must not occupy an ordinary reference slot.
+        refs=node.get('images',[])
+        if len(images)==9 and len(refs)>8 and refs[8] and refs[8].get('id')==node.get('continuity_frame',{}).get('asset_id'):images=images[:8]
+        images=['' if v==node.get('continuity_frame',{}).get('url') else v for v in images]
+        while images and not images[-1]:images.pop()
+        if len(images)>8:raise HTTPException(422,'接续参考占1个图片槽，普通参考图最多8张')
+        candidates=self.accounts.rows("SELECT * FROM jobs WHERE user_id=? AND seconds>0 ORDER BY created_at DESC,id DESC",(user['id'],))
+        parent=next((job for job in candidates if (ctx:=json.loads(job.get('context_json') or '{}')).get('project_id')==project['id'] and ctx.get('scene_id')==link['source_node_id']),None)
+        if not parent:raise HTTPException(409,'请先提交来源镜头，或使用一键制作按顺序生成')
+        if parent['status'] in ('failed','cancelled'):raise HTTPException(409,'来源镜头失败或取消，请先重新生成来源镜头')
+        if plan['id'].startswith('API-U03'):raise HTTPException(422,'接续参考需选择U00等支持图片参考的H3工作流')
+        metadata={'source_job_id':parent['id'],'project_id':project['id'],'node_id':node['id'],'frame':link['frame'],'seed':link.get('seed',0)}
+        return updated.model_copy(update={'images':images,'image':None}),metadata
+
+    def frame(self,user_id,source_job_id,mode='last',seed=0):
+        from studio_accounts import media_path
+        import imageio_ffmpeg
+        rows=self.accounts.rows("SELECT * FROM jobs WHERE id=? AND user_id=? AND status='done' AND seconds>0",(source_job_id,user_id))
+        if not rows:raise HTTPException(409,'来源视频尚未完成')
+        key='frame:'+source_job_id+':'+mode+':'+str(seed)
+        cached=self.accounts.rows('SELECT * FROM canvas_assets WHERE user_id=? AND source_key=?',(user_id,key))
+        if cached:return cached[0]
+        def find(value):
+            if isinstance(value,list):
+                for item in value:
+                    match=find(item)
+                    if match:return match
+            if isinstance(value,dict):
+                if value.get('type')=='video' and str(value.get('url','')).startswith('/studio-api/accounts/media/'):return value['url'].rsplit('/',1)[-1]
+                for item in value.values():
+                    if isinstance(item,(dict,list)):
+                        match=find(item)
+                        if match:return match
+        media_id=find(json.loads(rows[0]['result'] or '{}'))
+        media=self.accounts.rows("SELECT * FROM media WHERE id=? AND user_id=? AND kind='output'",(media_id,user_id))
+        if not media:raise HTTPException(404,'来源视频不存在或不属于当前账号')
+        folder=self.canvas.folder(user_id)/'frame-cache';folder.mkdir(exist_ok=True,mode=0o700)
+        with tempfile.TemporaryDirectory(dir=folder) as temporary:
+            source=Path(temporary)/'source.mp4';size=0
+            with self.runtime.open_media(media[0]) as response,source.open('wb') as output:
+                while block:=response.read(1024*1024):
+                    size+=len(block)
+                    if size>256*1024*1024:raise HTTPException(413,'单段提帧视频最多256MiB')
+                    output.write(block)
+            count,duration=imageio_ffmpeg.count_frames_and_secs(str(source))
+            if not 0<count<=5000 or not 0<duration<=60:raise HTTPException(422,'提帧只支持60秒以内的有效短片')
+            index=count-1 if mode=='last' else random.Random(source_job_id+':'+str(seed)).randrange(count)
+            target=Path(temporary)/'frame.png'
+            try:subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',str(source),'-vf',f'select=eq(n\\,{index})','-vsync','vfr','-frames:v','1',str(target)],check=True,timeout=120,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            except (subprocess.SubprocessError,OSError):raise HTTPException(502,'视频提帧失败，请重新生成或更换参考帧') from None
+            saved=self.canvas.upload(user_id,('尾帧' if mode=='last' else '随机帧')+f'_{index}.png',target.read_bytes())
+            asset=self.canvas.asset(user_id,saved['asset_id'])
+            with self.accounts.transaction() as db:db.execute('UPDATE canvas_assets SET source_key=? WHERE id=?',(key,asset['id']))
+            return self.canvas.asset(user_id,asset['id'])
+
+    def ready(self,job):
+        payload=json.loads(job['payload']);dep=payload.get('_lichtv_dependency')
+        if not dep:return True
+        source=self.accounts.rows('SELECT * FROM jobs WHERE id=? AND user_id=?',(dep['source_job_id'],job['user_id']))
+        if not source or source[0]['status'] in ('failed','cancelled'):
+            self.accounts.finish(job['id'],False,error='来源镜头失败或取消，接续任务已退回积分');return False
+        if source[0]['status']!='done':return False
+        try:
+            asset=self.frame(job['user_id'],source[0]['id'],dep['frame'],dep['seed'])
+            reference=self.runtime.reference_value(job['user_id'],'asset_'+asset['id']+'.png')
+            config=payload['workflow_template']['_api_config'];slot=None
+            for key,on in config['enabledParams'].items():
+                if on and config.get('apiNames',{}).get(key,key.split(':',1)[1])=='ref_image_8':slot=key;break
+            if not slot:raise HTTPException(422,'此工作流未开放第9参考图槽，不能接续')
+            node,field=slot.split(':',1);payload['workflow_template'][node]['inputs'][field]=reference
+            config.setdefault('formValues',{})[slot]=reference;payload['input_values']['ref_image_8']=reference
+            for key,on in config['enabledParams'].items():
+                if on and key.split(':',1)[1] in ('prompt','text','positive'):
+                    alias=config.get('apiNames',{}).get(key,key.split(':',1)[1]);prompt=payload['input_values'][alias]
+                    note='The shot begins from <Picture 9>, using the preceding shot reference frame for composition, gaze, wardrobe and lighting continuity.'
+                    if 'detailed_description:' in prompt:prompt=prompt.replace('detailed_description:','detailed_description:\n'+note,1)
+                    else:prompt+='\n'+note
+                    payload['input_values'][alias]=prompt;payload['workflow_template'][key.split(':',1)[0]]['inputs'][key.split(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
+            if 'subject_definitions:' in payload['input_values'].get('prompt',''):
+                prompt=payload['input_values']['prompt'].replace('summary:', '<Picture 9> is the preceding shot composition anchor.\n\nsummary:',1)
+                payload['input_values']['prompt']=prompt
+                for key,on in config['enabledParams'].items():
+                    if on and key.split(':',1)[1] in ('prompt','text','positive'):
+                        payload['workflow_template'][key.split(':',1)[0]]['inputs'][key.split(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
+            payload.pop('_lichtv_dependency')
+            def record(project):
+                target=next(n for n in project['nodes'] if n['id']==dep['node_id'])
+                target['continuity_frame']={'asset_id':asset['id'],'url':self.canvas.public_asset(asset)['url'],'source_job_id':source[0]['id'],'frame':dep['frame']}
+            self.app.state.story.mutate(job['user_id'],dep['project_id'],record)
+            with self.accounts.transaction() as db:db.execute("UPDATE jobs SET payload=? WHERE id=? AND status='queued'",(json.dumps(payload,ensure_ascii=False),job['id']))
+            job['payload']=json.dumps(payload);return True
+        except Exception as error:
+            self.accounts.finish(job['id'],False,error=(error.detail if isinstance(error,HTTPException) else '接续提帧失败')+'；积分已退回');return False
+
+
+def install(app,accounts,runtime,user):
+    director=Director(app,runtime);app.state.director=runtime.director=director
+    @app.get('/production/styles')
+    def styles(request:Request):user(request);return {'items':STYLES,'skill_id':'visual-style-bible'}
+    @app.put('/production/projects/{project_id}/style')
+    def save_style(project_id:str,body:StyleInput,request:Request):
+        style=next((dict(s) for s in STYLES if s['id']==body.style_id),None)
+        if body.style_id=='custom' and body.custom_prompt.strip():style={'id':'custom','name':'自定义','prompt':body.custom_prompt.strip()}
+        if not style:raise HTTPException(422,'请选择有效风格或填写自定义描述')
+        def edit(project):project['visual_style']=style
+        return {'project':app.state.story.mutate(user(request)['id'],project_id,edit)}
+    @app.put('/production/projects/{project_id}/shots/{node_id}/continuity')
+    def continuity(project_id:str,node_id:str,body:ContinuityInput,request:Request):
+        return {'project':director.save_continuity(user(request)['id'],project_id,node_id,body)}
+    @app.post('/production/projects/{project_id}/shots/{node_id}/prepare-reference')
+    def prepare_reference(project_id:str,node_id:str,request:Request):
+        account=user(request);project=runtime.canvas.project(account['id'],project_id)
+        node=next((n for n in project['nodes'] if n['id']==node_id),None)
+        if not node or not node.get('continuity',{}).get('enabled'):raise HTTPException(422,'请先开启此镜头的接续开关')
+        link=node['continuity']
+        candidates=accounts.rows("SELECT * FROM jobs WHERE user_id=? AND seconds>0 ORDER BY created_at DESC,id DESC",(account['id'],))
+        parent=next((j for j in candidates if (ctx:=json.loads(j.get('context_json') or '{}')).get('project_id')==project_id and ctx.get('scene_id')==link['source_node_id']),None)
+        if not parent or parent['status']!='done':raise HTTPException(409,'来源镜头尚未完成，生成时会在后台自动等待提帧')
+        asset=director.frame(account['id'],parent['id'],link['frame'],link.get('seed',0))
+        def record(p):
+            target=next(n for n in p['nodes'] if n['id']==node_id);refs=(target.get('images',[])+[None]*9)[:9]
+            if refs[8] and refs[8].get('id')!=target.get('continuity_frame',{}).get('asset_id'):raise HTTPException(422,'第9图片槽已被普通参考图占用，请先腾出')
+            refs[8]={'id':asset['id'],'path':director.canvas.public_asset(asset)['url'],'name':asset['name']};target['images']=refs
+            target['continuity_frame']={'asset_id':asset['id'],'url':director.canvas.public_asset(asset)['url'],'source_job_id':parent['id'],'frame':link['frame']}
+            if target.get('api',{}).get('workflowId','').startswith('API-U03'):target['api']['workflowId']=REFERENCE_WORKFLOW
+        return {'project':app.state.story.mutate(account['id'],project_id,record)}
+    @app.post('/production/jobs/{job_id}/frame')
+    def frame(job_id:str,body:ContinuityInput,request:Request):
+        asset=director.frame(user(request)['id'],job_id,body.frame,body.seed);return {'asset':director.canvas.public_asset(asset)}
+    return director

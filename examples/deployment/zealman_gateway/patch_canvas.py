@@ -1,0 +1,62 @@
+"""Adapt the installed canvas to the account-owned local gateway.
+
+Keep the upstream editor and interaction model. Only storage, supported
+presets and the local application bridge change; no private graph is exposed.
+"""
+import json
+
+
+def presets():
+    common={'provider':'mirror','audios':0,'videos':0,'durationDefault':5,'durationOptions':list(range(1,16)),
+            'megapixelsOptions':[.4],'megapixelsDefault':.4,'megapixelsLabel':'基础分辨率','sizeMultiple':32,
+            'note':'GPU资源池账号队列 · 每秒2积分 · 生成失败退回积分'}
+    reference=[]
+    for workflow,label in [('API-U00-闹闹版_s','U00 · H3多参考'),('API-U06V9-9图3音','U06V9 · H3多参考'),('API-U22-9图3音','U22 · H3多参考'),('API-U30','U30 · H3多参考')]:
+        reference.append({**common,'id':workflow,'label':label,'images':9,'requireImage':True,'durationKey':'seconds','sizeMode':'aspect','aspectKey':'aspect_ratio','megapixelsKey':'megapixels'})
+    for workflow,label in [('API-U03-minimax_h3_light2v-文生视频加速版API-V2','U03 · H3文生视频加速'),('API-U03-minimax_h3_文生视频基础版API-V2','U03 · H3文生视频基础')]:
+        reference.append({**common,'id':workflow,'label':label,'images':0,'durationKey':'value','sizeMode':'wh','widthKey':'param_4','heightKey':'param_5'})
+    return reference
+
+
+def patch_canvas(source):
+    marker='function Ii(e){const n=Ge(e||qe().apiUrl);if(!n)throw new Pi("尚未配置远程 API 地址");return n}'
+    if source.count(marker)!=1:raise ValueError('Canvas API boundary changed')
+    source=source.replace(marker,'function Ii(e){return window.location.origin}')
+    start=source.index('Rn=[{id:');end=source.index('],Kn=Rn[0]',start)+1
+    source=source[:start]+'Rn='+json.dumps(presets(),ensure_ascii=False,separators=(',',':'))+source[end:]
+    source=source.replace('const _e="API-U08";','const _e="API-U00-闹闹版_s";')
+    # Native workers still batch tasks; each dispatch goes through the same
+    # metered canonical workflow endpoint as the account form.
+    source=source.replace('async function Fi(e,n,t,i){','async function Fi(e,n,t,i,_lcContext,_lcIdem){')
+    source=source.replace('{workflow_id:e,input_values:n,client_id:t}',
+                          '{workflow_id:e,input_values:n,client_id:t,canvas_context:_lcContext,idempotency_key:_lcIdem}')
+    source=source.replace('Fi(s.workflowId,h,a,r)','Fi(s.workflowId,h,a,r,e.snapshot.canvasContext,e.id)')
+    source=source.replace('function ya(e,n="",t=""){','function ya(e,n="",t=""){e={...e,canvasContext:e.canvasContext||(window.__LICHTV_CANVAS_PROJECT__?{project_id:window.__LICHTV_CANVAS_PROJECT__.id,scene_id:e.ownerId||undefined}:undefined)};')
+    marker='function jd({project:t,onCommit:i,onClose:o,onOpenSettings:r,onGoHistory:a}){'
+    if source.count(marker)!=1:raise ValueError('Canvas project component changed')
+    source=source.replace(marker,marker+'e.useEffect(()=>{window.__LICHTV_CANVAS_PROJECT__={id:t.id,script_id:t.script_id};return()=>{if(window.__LICHTV_CANVAS_PROJECT__?.id===t.id)window.__LICHTV_CANVAS_PROJECT__=null}},[t.id]);')
+    # The canonical graph already accepts empty optional reference slots.
+    # Sending manufactured blank uploads would add unrelated subjects.
+    blank='if(!n){const n=await Fa("image"),t=await c("image-mirror",n.bytes,async()=>({name:n.name,bytes:n.bytes,mime:n.mime}));a[ji[f]]=t.name,Fr(e,"info",`${l(t.cached)}空白图 → ${ji[f]}（图${f+1}空位）`);continue}'
+    if source.count(blank)!=1:raise ValueError('Canvas reference uploader changed')
+    source=source.replace(blank,'if(!n){a[ji[f]]="";continue}')
+    # This hash only indexes an upload cache; authorization stays on the server.
+    # WebCrypto is unavailable on the public HTTP IP preview.
+    source=source.replace('const n=await crypto.subtle.digest("SHA-256",e);return Array.from',
+        'if(!crypto.subtle){let a=2166136261,b=5381;for(const v of e){a=Math.imul(a^v,16777619);b=Math.imul(b,33)^v}return e.length+":"+(a>>>0).toString(16)+":"+(b>>>0).toString(16)}const n=await crypto.subtle.digest("SHA-256",e);return Array.from')
+    # Keep the original per-node queue and result rendering, with one action
+    # to enqueue all configured shots, including offscreen/parked cards.
+    marker='n.jsxs("div",{className:"cv-bar",children:['
+    batch='''n.jsx("button",{type:"button",className:"h3-btn lc-batch-start",onClick:async()=>{try{const shots=_.current.filter(node=>node.type==="api");if(!shots.length||shots.length>20)throw new Error("每次批量请选择1–20个视频节点；更多镜头请拆分项目");const snapshots=shots.map(node=>{const api=$s(v==="global"?N:node.api),wf=Gn(api.workflowId),media=Pc(node);if(!wf)throw new Error("请选择已开放的H3工作流");if(!media.prompt.trim())throw new Error("请为每个镜头填写描述");if(wf.requireImage&&!media.images.some(Boolean)&&!node.continuity?.enabled)throw new Error("部分图生视频镜头缺少参考图");if(ba(node.id))throw new Error("部分镜头已在队列中，请等待完成");return{...dt(api,wf),...media,workflowId:wf.id,ownerId:node.id,clipNo:node.clipNo,folderName:node.folderName,canvasContext:{project_id:t.id,script_id:t.script_id,scene_id:node.id}}});const cost=snapshots.reduce((total,shot)=>total+2*Number(shot.duration||5),0);const response=await fetch("/studio-api/accounts/me"),account=await response.json();if(!response.ok)throw new Error("请重新登录");if(account.user.credits<cost)throw new Error("积分不足，本次预计消耗"+cost+"积分");if(!window.confirm("批量生成 "+shots.length+" 个镜头，预计消耗 "+cost+" 积分。按队列逐镜头生成，失败退回积分。请保持画布页面打开。"))return;let count=0;for(const snapshot of snapshots){const result=ya(snapshot,"host-self");if(!result.ok)throw new Error("已入队"+count+"个镜头；"+result.reason);count++}X("已将"+count+"个镜头加入画布队列，逐镜头生成","success",6000)}catch(error){X(error.message||"批量提交失败","warn",6000)}},children:"批量生成全部镜头"}),n.jsx("span",{className:"lc-batch-price",children:"2积分 / 视频秒"}),'''
+    if source.count(marker)!=1:raise ValueError('Canvas toolbar changed')
+    source=source.replace(marker,marker+batch+'n.jsx("button",{type:"button",className:"h3-btn",onClick:()=>window.dispatchEvent(new CustomEvent("lichtv:export-project",{detail:{projectId:t.id}})),children:"导出本项目成片 →"}),')
+    # Place the continuity switch beside each native node's prompt controls.
+    marker='n.jsxs("div",{className:"cv-studio",children:[i?null:n.jsx("aside"'
+    controls='''!g&&!f&&!i?n.jsxs("div",{className:"dc-continuity",onPointerDown:e=>e.stopPropagation(),children:[n.jsxs("label",{children:[n.jsx("input",{type:"checkbox",checked:Boolean(e.continuity?.enabled),onChange:async event=>{try{const link={enabled:event.target.checked,frame:e.continuity?.frame||"last",seed:e.continuity?.seed||0},response=await fetch("/studio-api/production/projects/"+window.__LICHTV_CANVAS_PROJECT__.id+"/shots/"+e.id+"/continuity",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(link)}),data=await response.json();if(!response.ok)throw new Error(data.detail||"保存失败");const saved=data.project.nodes.find(node=>node.id===e.id);v(old=>({...old,continuity:saved.continuity}))}catch(error){window.dispatchEvent(new CustomEvent("lichtv:toast",{detail:error.message}))}}})," 关联前镜头首帧参考"]}),n.jsx("select",{value:e.continuity?.frame||"last",onChange:async event=>{const frame=event.target.value;try{const link={...e.continuity,enabled:Boolean(e.continuity?.enabled),frame},response=await fetch("/studio-api/production/projects/"+window.__LICHTV_CANVAS_PROJECT__.id+"/shots/"+e.id+"/continuity",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(link)}),data=await response.json();if(!response.ok)throw new Error(data.detail||"保存失败");v(old=>({...old,continuity:data.project.nodes.find(node=>node.id===e.id).continuity}))}catch(error){window.dispatchEvent(new CustomEvent("lichtv:toast",{detail:error.message}))}},children:[n.jsx("option",{value:"last",children:"上一镜头尾帧"}),n.jsx("option",{value:"random",children:"上一镜头随机帧"})]}),n.jsx("button",{type:"button",className:"h3-btn",disabled:!e.continuity?.enabled,onClick:async()=>{try{const response=await fetch("/studio-api/production/projects/"+window.__LICHTV_CANVAS_PROJECT__.id+"/shots/"+e.id+"/prepare-reference",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}),data=await response.json();if(!response.ok)throw new Error(data.detail||"提帧失败");const saved=data.project.nodes.find(node=>node.id===e.id);v(old=>({...old,images:saved.images,continuity_frame:saved.continuity_frame,api:saved.api}))}catch(error){window.dispatchEvent(new CustomEvent("lichtv:toast",{detail:error.message}))}},children:"预提参考帧"}),e.continuity_frame?n.jsx("img",{src:e.continuity_frame.url,style:{width:60,height:36,objectFit:"cover"},alt:"接续参考帧"}):null,n.jsx("small",{children:"构图参考 · 占1个图片槽"})]}):null,'''
+    if source.count(marker)!=1:raise ValueError('Canvas node control layout changed')
+    source=source.replace(marker,controls+'n.jsxs("div",{className:"cv-studio",children:[i?null:n.jsx("aside"')
+    # Limit canvas aspect choices to the layouts supported by the server.
+    start=source.index('const ln=[');end=source.index('],un=ln[0].key',start)+1
+    source=source[:start]+'const ln='+json.dumps([{'key':'16:9 (Widescreen)','label':'16:9 横屏','w':16,'h':9},
+        {'key':'9:16 (Portrait Widescreen)','label':'9:16 竖屏','w':9,'h':16},{'key':'1:1 (Square)','label':'1:1 方形','w':1,'h':1}],ensure_ascii=False,separators=(',',':'))+source[end:]
+    return source
