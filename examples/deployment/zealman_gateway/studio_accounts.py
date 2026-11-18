@@ -443,7 +443,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
     @app.middleware('http')
     async def identity(request: Request, call_next):
         notification = request.url.path in ('/payments/notify/alipay', '/payments/notify/wechatpay')
-        public = notification or request.url.path in ('/health', '/accounts/login', '/accounts/register', '/accounts/public')
+        public = notification or request.url.path in ('/health', '/version', '/releases', '/accounts/login', '/accounts/register', '/accounts/public')
         identity = accounts.authenticate(request.cookies.get(COOKIE))
         if not public and not request.url.path.startswith('/gateway/') and not identity:
             return JSONResponse({'detail': '请先登录或注册'}, status_code=401)
@@ -797,6 +797,10 @@ def install(app, root, panel, catalog=None, start_worker=True):
     install_canvas(app,accounts,runtime,user)
     from studio_story import install as install_story
     install_story(app,accounts,runtime,user)
+    from studio_library import install as install_library
+    install_library(app,accounts,runtime,user)
+    from studio_release import install as install_release
+    install_release(app)
     from studio_director import install as install_director
     install_director(app,accounts,runtime,user)
     from studio_operations import install as install_operations

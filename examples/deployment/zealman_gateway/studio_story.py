@@ -59,6 +59,8 @@ class AssetSpec(BaseModel):
 
 class AssetPlan(ModelChoice):
     script_id:str
+    project_id:str|None=None
+    source:str=Field(default='script',pattern='^(script|storyboard)$')
 
 
 class AssetSave(BaseModel):
@@ -82,7 +84,7 @@ class StoryboardPlan(ModelChoice):
 class ShotSpec(BaseModel):
     id:str|None=Field(default=None,max_length=80)
     title:str=Field(default='',max_length=120)
-    prompt:str=Field(min_length=1,max_length=18000)
+    prompt:str=Field(default='',max_length=18000)
     seconds:int=Field(default=5,ge=1,le=15)
     asset_keys:list[str]=Field(default_factory=list,max_length=9)
 
@@ -173,6 +175,7 @@ class Story:
         return self.mutate(user_id,project_id,edit)
 
     def save_shots(self,user_id,project_id,shots,new_plan=False):
+        if new_plan and any(not shot.prompt.strip() for shot in shots):raise HTTPException(502,'模型返回空镜头描述，原分镜已保留')
         def edit(project):
             if new_plan:
                 history=project.setdefault('storyboard_versions',[])
@@ -195,7 +198,7 @@ class Story:
                       'images':old.get('images',[None]*9),'audios':[None]*3,'videos':[None]}
                 sync_references(node,project.get('production_assets',[]),self.canvas,user_id)
                 nodes.append(node)
-            project.update(nodes=nodes,storyboard_ready=True,apiMode='node')
+            project.update(nodes=nodes,storyboard_ready=all(n['prompt'].strip() for n in nodes),apiMode='node')
         return self.mutate(user_id,project_id,edit)
 
     def videos(self,user_id,project_id):
@@ -235,12 +238,19 @@ def install(app,accounts,runtime,user):
 
     def plan_assets_for(account,body:AssetPlan):
         script=runtime.canvas.script(account['id'],body.script_id)
-        if len(script['text'])>30000:raise HTTPException(400,'单次资产分析限3万字，请按集拆分剧本')
-        result=story.ask(body,'你是短剧美术统筹。从剧本提取需要统一外观的角色、场景、关键道具，保留剧情事实。用可用于生图的中文外观描述，角色写年龄、服装、发型等，不将剧情对白写进静帧。名称不含空格、括号或斜杠；场景仅写空间与环境，室内交代五面方位和出入口；道具仅写形态、材质、比例与标记，不写人物互动动作。返回{"assets":[{"key":"char_1","kind":"character|location|prop","name":"名称","description":"完整外观描述"}]}，最多100项，key为唯一ASCII字母数字下划线。',script['text'])
+        project=runtime.canvas.project(account['id'],body.project_id) if body.project_id else None
+        if project and project.get('script_id')!=body.script_id:raise HTTPException(422,'剧本与项目不匹配')
+        text=script['text']
+        if body.source=='storyboard':
+            if not project:raise HTTPException(422,'请先选择分镜项目')
+            text='\n\n'.join(n.get('prompt','') for n in project['nodes'] if n.get('type')=='api')
+            if not text.strip():raise HTTPException(422,'当前分镜为空，未调用文本模型')
+        if len(text)>30000:raise HTTPException(400,'单次资产分析限3万字，请按集拆分剧本或分镜')
+        result=story.ask(body,'你是短剧美术统筹。从剧本提取需要统一外观的角色、场景、关键道具，保留剧情事实。用可用于生图的中文外观描述，角色写年龄、服装、发型等，不将剧情对白写进静帧。名称不含空格、括号或斜杠；场景仅写空间与环境，室内交代五面方位和出入口；道具仅写形态、材质、比例与标记，不写人物互动动作。返回{"assets":[{"key":"char_1","kind":"character|location|prop","name":"名称","description":"完整外观描述"}]}，最多100项，key为唯一ASCII字母数字下划线。',text)
         try:items=AssetSave(items=result['assets']).items
         except (KeyError,ValidationError):raise HTTPException(502,'模型资产清单格式不正确，原内容已保留') from None
         if not items:raise HTTPException(502,'模型返回空资产清单，请重试或手动添加')
-        project=runtime.canvas.import_script(account['id'],body.script_id)['project']
+        project=project or runtime.canvas.import_script(account['id'],body.script_id)['project']
         return {'project':story.save_assets(account['id'],project['id'],items)}
 
     @app.put('/production/projects/{project_id}/assets')

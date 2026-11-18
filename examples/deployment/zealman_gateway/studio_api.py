@@ -259,12 +259,40 @@ def get_novel(novel_id: str):
 
 
 @app.delete('/novels/{novel_id}')
-def delete_novel(novel_id: str):
+def delete_novel(novel_id: str, detach: bool = False):
     with LOCK:
         data = read_store()
-        data['novels'] = [item for item in data['novels'] if item['id'] != novel_id]
+        novel=next((n for n in data['novels'] if n['id']==novel_id),None)
+        if not novel:raise HTTPException(404,'原著不存在')
+        linked=[script for script in data['scripts'] if script.get('novel_id')==novel_id]
+        if linked and not detach:raise HTTPException(409,'原著已有剧本；请确认只删除原著并保留、解除剧本关联')
+        data['novels']=[n for n in data['novels'] if n['id']!=novel_id]
+        for script in linked:script.update(novel_id=None,source_novel_title=novel['title'])
         save_store(data)
-    return {'success': True}
+    return {'success':True,'preserved_scripts':len(linked)}
+
+
+class ContinueNovel(BaseModel):
+    source_start:int=Field(default=0,ge=0)
+    source_end:int|None=Field(default=None,ge=1)
+    force_new:bool=False
+
+
+@app.post('/novels/{novel_id}/continue')
+def continue_novel(novel_id:str,body:ContinueNovel):
+    with LOCK:
+        data=read_store()
+        novel=next((n for n in data['novels'] if n['id']==novel_id),None)
+        if not novel:raise HTTPException(404,'原著不存在')
+        old=next((script for script in data['scripts'] if script.get('novel_id')==novel_id),None)
+        if old and not body.force_new:return {'script':old,'created':False}
+        text=novel['text'][body.source_start:body.source_end]
+        if not text.strip():raise HTTPException(422,'请选择非空原文范围')
+        if len(text)>500000:raise HTTPException(413,'剧本草稿最多50万字，请明确选择原文范围，未截断或新建草稿')
+        item={'id':identifier(),'title':(novel['title']+' · 改编草稿')[:120],'text':text,'novel_id':novel_id,
+              'source_kind':'novel_copy_draft','source_range':[body.source_start,body.source_start+len(text)],'updated_at':now()}
+        data['scripts'].insert(0,item);save_store(data)
+    return {'script':item,'created':True}
 
 
 class ScriptInput(BaseModel):
@@ -641,7 +669,7 @@ def download_draft(token: str):
 
 app.state.story_services={'read_store':read_store,'provider_by_id':provider_by_id,'remote_json':remote_json,
  'adapt':lambda body:adapt_script(AdaptInput(**body)),'draft':lambda body:create_draft(DraftInput(**body)),
- 'get_novel':get_novel}
+ 'get_novel':get_novel,'save_store':save_store,'workspace_lock':LOCK,'make_document':document_record}
 
 
 if __name__ == '__main__':

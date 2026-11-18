@@ -272,15 +272,16 @@ class Director:
 
 def install(app,accounts,runtime,user):
     director=Director(app,runtime);app.state.director=runtime.director=director
-    @app.get('/production/styles')
-    def styles(request:Request):user(request);return {'items':STYLES,'skill_id':'visual-style-bible'}
     @app.put('/production/projects/{project_id}/style')
     def save_style(project_id:str,body:StyleInput,request:Request):
         style=next((dict(s) for s in STYLES if s['id']==body.style_id),None)
+        if body.style_id.startswith('style_'):style=app.state.creative_library.style(user(request)['id'],body.style_id)
         if body.style_id=='custom' and body.custom_prompt.strip():style={'id':'custom','name':'自定义','prompt':body.custom_prompt.strip()}
         if not style:raise HTTPException(422,'请选择有效风格或填写自定义描述')
         def edit(project):project['visual_style']=style
-        return {'project':app.state.story.mutate(user(request)['id'],project_id,edit)}
+        account=user(request);project=app.state.story.mutate(account['id'],project_id,edit)
+        if body.style_id!='custom':app.state.creative_library.recent_style(account['id'],body.style_id)
+        return {'project':project}
     @app.put('/production/projects/{project_id}/shots/{node_id}/continuity')
     def continuity(project_id:str,node_id:str,body:ContinuityInput,request:Request):
         return {'project':director.save_continuity(user(request)['id'],project_id,node_id,body)}

@@ -41,7 +41,7 @@ class Runs:
         from studio_story import ModelChoice
         from studio_director import STYLES
         if bool(body.project_id)==bool(body.novel_id):raise HTTPException(422,'请选择现有项目或小说作为制作来源')
-        if body.style_id not in {s['id'] for s in STYLES} and body.style_id!='custom':raise HTTPException(422,'请选择有效风格')
+        if body.style_id not in {s['id'] for s in self.app.state.creative_library.styles(user['id'])} and body.style_id!='custom':raise HTTPException(422,'请选择有效风格')
         if body.project_id:
             project=self.runtime.canvas.project(user['id'],body.project_id)
             if body.style_id=='custom' and project.get('visual_style',{}).get('id')!='custom':raise HTTPException(422,'请先保存项目自定义风格')
@@ -89,10 +89,12 @@ class Runs:
                             provider,model=self.app.state.story.model(ModelChoice())
                             script=self.app.state.story.services['adapt']({'novel_id':body.novel_id,'provider_id':provider['id'],'model':model,'source_start':body.source_start,'source_end':body.source_end})
                             state['script_id']=script['id'];state['project_id']=self.runtime.canvas.import_script(user['id'],script['id'])['project']['id']
+                            style=self.app.state.creative_library.style(user['id'],body.style_id)
+                            self.app.state.story.mutate(user['id'],state['project_id'],lambda p:p.update(visual_style=style))
                     self.save(identifier,state,'style','done' if body.stop_after=='script' else 'waiting');return
                 project=self.runtime.canvas.project(user['id'],state['project_id'])
                 if stage=='style':
-                    style=next((dict(s) for s in STYLES if s['id']==body.style_id),project.get('visual_style'))
+                    style=next((dict(s) for s in self.app.state.creative_library.styles(user['id']) if s['id']==body.style_id),project.get('visual_style'))
                     if not style:raise HTTPException(422,'请先保存有效风格')
                     if project.get('visual_style') and project['visual_style']['id']!=body.style_id and any(a.get('image_ids') for a in project.get('production_assets',[])):
                         raise HTTPException(409,'已有资产图与本次风格不同，请先在风格与资产图模块调整后继续')

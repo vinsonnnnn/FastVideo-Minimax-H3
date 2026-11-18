@@ -19,3 +19,38 @@ v1.0.0承接已部署构建 `902af002f811`，包含小说/剧本导入、制作S
 已完成92项CPU/本地HTTP回归；真实节点为现有5090，第二台5090与Pro 6000保持停用预留。文本模型服务尚需配置。多节点协议模拟不代表真实双卡吞吐已验收；剪映草稿尚需在用户本机剪映版本确认。
 
 [产品更新日志](CHANGELOG.md)
+
+## 每次迭代的操作
+
+1. 从现有版本新建 `v<版本>.md`，登记需求、修改、验收证据及限制；在 `release-notes.json` 顶部新增 `draft` 项，更新 `product-version.json`，不改旧记录。
+2. 完成适用回归及隔离浏览器验收，填写 `added`、`fixed`、`validation`、`deployment` 和 `limitations`。只把确实完成的验证写入记录。
+3. 封版时将两份清单状态改为 `released`，运行以下命令生成并校验文档，然后通过pre-commit，提交代码、文档和截图。为提交创建不可移动的 `lichtv/v<版本>` 标签。
+
+```bash
+python3 examples/deployment/zealman_gateway/studio_release.py render
+python3 examples/deployment/zealman_gateway/studio_release.py check
+```
+
+1. 从已提交、无应用目录修改的源码生成两个前端包；`原始面板目录` 使用已保留的原始镜像静态文件，输出目录每次新建。不要把上次处理过的发布目录当作原始输入。
+
+```bash
+python3 examples/deployment/zealman_gateway/prepare_panel_branding.py 原始面板目录 /tmp/lichtv-root-版本
+python3 examples/deployment/zealman_gateway/prepare_panel_subpath.py /tmp/lichtv-root-版本 /tmp/lichtv-ip-版本
+python3 examples/deployment/zealman_gateway/package_panel_release.py \
+  --root /tmp/lichtv-root-版本 --ip /tmp/lichtv-ip-版本 --output /tmp/lichtv-bundles-版本
+```
+
+1. 将三个包、当前 `deploy_account_gateway.py` 及 `configure_account_gateway.py` 上传至Web服务器的同一临时目录；保留现有私有 `lichtv-account-catalog.json`，首次部署才需要支付模板。按既有配置运行部署脚本：
+
+```bash
+python3 /tmp/deploy_account_gateway.py --bundle-dir /tmp \
+  --https-config /etc/nginx/sites-available/liancheng-drama
+```
+
+部署器在变更前校验产品版本、构建哈希和Git提交一致，拒绝混包、开发稿或未提交源码；备份服务代码与SQLite快照，校验运行中API身份后才切换前端链接。`app/active-release.json` 保存实际激活目录、时间及备份位置。备份含私有数据，应仅由服务器管理员读取，不提交Git。
+
+1. 发布后通过私有SSH隧道登录验收：`/studio-api/version`、网页更新记录和 `release.json` 应一致；核对用户、余额、订单、节点配置，确认原H3入口可用。使用SSH隧道提交登录凭据；公网测试只做匿名读取。
+
+## 回退
+
+先禁止新任务并排空已派发任务，记录当前发布目录；从 `active-release.json` 指向的备份恢复兼容的应用代码及前端链接，检查Nginx配置后重启服务。**不要用发布前的SQLite快照覆盖线上账本**。新增表可保留，涉及破坏性数据库迁移必须另写迁移与回退方案。旧版v1.0没有机器版本接口，回退到v1.0时以实际前端构建和服务健康为准，不能要求其提供v1.1接口。

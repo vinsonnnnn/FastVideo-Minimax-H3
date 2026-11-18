@@ -28,7 +28,7 @@ def main():
     resources = Path(__file__).parent / "panel_branding"
     shutil.copy2(resources / "base-path.js", args.output / "base-path.js")
     adapter_hash = hashlib.sha256((args.output / "base-path.js").read_bytes()).hexdigest()
-    pattern = re.compile(r"(?<=[\"'`(])/((?:assets|image|html|fonts|libs)/|(?:brand\.svg|studio(?:-home|-workspace|-members|-checkout|-assets|-production|-director)?\.(?:js|css)|studio-covers\.svg)(?=[\"'`?#)]))")
+    pattern = re.compile(r"(?<=[\"'`(])/((?:assets|image|html|fonts|libs|style-previews)/|(?:brand\.svg|studio(?:-home|-workspace|-members|-checkout|-assets|-production|-director|-library|-lab|-style-picker|-releases)?\.(?:js|css)|studio-covers\.svg)(?=[\"'`?#)]))")
     for path in args.output.rglob("*"):
         if path.suffix not in (".html", ".css", ".js"):
             continue

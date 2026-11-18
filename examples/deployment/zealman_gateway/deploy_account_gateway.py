@@ -32,12 +32,22 @@ def main():
     parser.add_argument('--bundle-dir', type=Path, default=Path('/tmp'))
     parser.add_argument('--https-config', type=Path, help='Existing LichTV HTTPS site; replace legacy Basic Auth with account login')
     args = parser.parse_args()
+    manifests=[]
+    for kind in ['root','ip','api']:
+        with tarfile.open(args.bundle_dir / ('lichtv-members-'+kind+'.tgz')) as archive:
+            name='build-info.json' if kind=='api' else 'release.json'
+            try:manifests.append(json.load(archive.extractfile(name)))
+            except (KeyError,ValueError,TypeError):raise RuntimeError('发布包缺少可验证版本清单') from None
+    identity=[(m.get('product_version'),m.get('version'),m.get('source_revision')) for m in manifests]
+    if len(set(identity))!=1:raise RuntimeError('前端、子目录版与API发布包的版本或Git源码不一致')
+    if any(m.get('source_dirty',True) or m.get('release_status')!='released' or not m.get('source_revision') for m in manifests):
+        raise RuntimeError('正式发布要求已提交的Git快照和已封版产品清单；请先完成版本记录与提交')
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     base = Path('/data/lichtv-studio')
     backup = Path('/data/zealman-gateway/backups') / ('accounts-' + stamp)
     backup.mkdir(mode=0o700)
     data, app = base / 'data', base / 'app'
-    modules = ['studio_api.py', 'studio_accounts.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'configure_account_gateway.py']
+    modules = ['studio_api.py', 'studio_accounts.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'studio_library.py', 'studio_release.py', 'product-version.json', 'release-notes.json', 'lab-cases.json', 'build-info.json', 'configure_account_gateway.py']
     for name in modules:
         if (app / name).exists():
             shutil.copy2(app / name, backup / name)
@@ -102,7 +112,7 @@ def main():
     for path in originals:
         shutil.copy2(path, backup / path.name)
     state = {'root': str(releases[0]), 'ip': str(releases[1]), 'previous': previous, 'backup': str(backup),
-             'version': json.loads((releases[0] / 'release.json').read_text())['version'], 'activated_at': stamp,
+             'version': manifests[0]['version'], 'product_version':manifests[0]['product_version'], 'source_revision':manifests[0]['source_revision'], 'activated_at': stamp,
              'account_database': str(data / 'accounts.sqlite3'), 'admin_credentials': str(credential)}
     (backup / 'state.json').write_text(json.dumps(state, indent=2))
     try:
@@ -130,6 +140,9 @@ def main():
             time.sleep(.25)
         else:
             raise RuntimeError('Account API readiness failed')
+        version=json.load(urllib.request.urlopen('http://127.0.0.1:16128/version',timeout=5))
+        if (version.get('version'),version.get('build_hash'),version.get('source_revision'))!=identity[0]:
+            raise RuntimeError('运行中的API版本与前端发布包不一致')
         for link, target in zip(links, releases):
             switch(link, target)
         subprocess.run(['systemctl', 'reload', 'nginx'], check=True)
