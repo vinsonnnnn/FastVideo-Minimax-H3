@@ -132,6 +132,7 @@ class Canvas:
             if not project:
                 project = {'id':secrets.token_hex(16),'title':script['title'],'script_id':script_id,'updatedAt':int(time.time()*1000),
                            'view':{'x':24,'y':24,'scale':.65},'apiMode':'node','nodes':[],'edges':[]}
+                if script.get('visual_style'):project['visual_style']=script['visual_style']
                 store['projects'].insert(0,project)
             if project.get('storyboard_ready'):
                 return {'project':project,'added':0,'scene_count':len(project['nodes'])}

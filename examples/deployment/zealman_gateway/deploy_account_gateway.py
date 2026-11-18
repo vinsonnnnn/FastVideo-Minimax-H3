@@ -47,7 +47,7 @@ def main():
     backup = Path('/data/zealman-gateway/backups') / ('accounts-' + stamp)
     backup.mkdir(mode=0o700)
     data, app = base / 'data', base / 'app'
-    modules = ['studio_api.py', 'studio_accounts.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'studio_library.py', 'studio_release.py', 'product-version.json', 'release-notes.json', 'lab-cases.json', 'build-info.json', 'configure_account_gateway.py']
+    modules = ['studio_api.py', 'studio_accounts.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'studio_library.py', 'studio_asset_pipeline.py', 'studio_release.py', 'product-version.json', 'release-notes.json', 'lab-cases.json', 'build-info.json', 'configure_account_gateway.py']
     for name in modules:
         if (app / name).exists():
             shutil.copy2(app / name, backup / name)

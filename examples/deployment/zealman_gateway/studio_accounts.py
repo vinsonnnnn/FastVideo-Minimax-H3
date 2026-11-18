@@ -339,6 +339,8 @@ class Runtime:
         config = template['_api_config']
         values = dict(plan['input_values'])
         refs = []
+        from studio_asset_pipeline import image_bindings
+        image_fields=image_bindings(plan)
         prompt_set = False
         for key, enabled in config.get('enabledParams', {}).items():
             if not enabled:
@@ -348,17 +350,25 @@ class Runtime:
             value = values.get(alias, config.get('formValues', {}).get(key))
             if field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
                 match=re.fullmatch(r'ref_image_(\d+)',alias)
-                index=int(match[1]) if match else 0
+                index=image_fields.get(key,int(match[1]) if match else 0)
                 value=resolved_images[index] if 'image' in field and index<len(resolved_images) else ''
                 refs.append(key)
                 if value and not self.fleet.configured and not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], value)):
                     raise HTTPException(403, '参考素材不属于当前账号，请重新上传')
-                if not value and not field.startswith('ref_'):
+                optional_image='image' in field and 'enabled' in template[node]['inputs']
+                if not value and not field.startswith('ref_') and not optional_image:
                     raise HTTPException(422, '此工作流需要参考图，请先上传')
+            elif field=='enabled' and isinstance(template[node]['inputs'].get('enabled'),bool) and node+':image' in image_fields:
+                index=image_fields[node+':image'];value=bool(index<len(resolved_images) and resolved_images[index])
             elif field in ('prompt', 'text', 'positive') and not prompt_set:
                 value, prompt_set = body.prompt, True
             if field=='aspect_ratio' and body.aspect_ratio is not None:value=body.aspect_ratio
             if not plan.get('duration_key') and field=='megapixels' and body.megapixels is not None:value=body.megapixels
+            if not plan.get('duration_key') and body.aspect_ratio and field in ('width','height','自定义宽','自定义高'):
+                import math
+                ratio={'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[body.aspect_ratio]
+                pixels=1024*1024*(body.megapixels or 1)
+                value=round(math.sqrt(pixels*ratio if field in ('width','自定义宽') else pixels/ratio)/32)*32
             if plan.get('duration_key') and alias in ('param_4','param_5') and body.aspect_ratio:
                 import math
                 ratio={'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[body.aspect_ratio]
@@ -807,6 +817,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
     install_operations(app,accounts,runtime,user)
     from studio_gpu_pool import install as install_gpu_pool
     install_gpu_pool(app,runtime,user)
+    from studio_asset_pipeline import install as install_asset_pipeline
+    install_asset_pipeline(app,accounts,runtime,user)
     from studio_runs import install as install_runs
     install_runs(app,accounts,runtime,user,start_worker)
 

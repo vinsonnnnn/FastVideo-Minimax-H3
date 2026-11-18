@@ -55,6 +55,9 @@ class AssetSpec(BaseModel):
     kind:str=Field(pattern='^(character|location|prop)$')
     name:str=Field(min_length=1,max_length=120)
     description:str=Field(min_length=1,max_length=6000)
+    aliases:list[str]=Field(default_factory=list,max_length=20)
+    prompt:str=Field(default='',max_length=12000)
+    reference_ids:list[str]=Field(default_factory=list,max_length=9)
 
 
 class AssetPlan(ModelChoice):
@@ -72,6 +75,8 @@ class AssetImageJobs(BaseModel):
     asset_keys:list[str]=Field(min_length=1,max_length=20)
     workflow_id:str='API-B18-Qwenimage2.1'
     idempotency_key:str=Field(min_length=8,max_length=100)
+    aspect_ratio:str=Field(default='1:1 (Square)',pattern=r'^(16:9 \(Widescreen\)|9:16 \(Portrait Widescreen\)|1:1 \(Square\))$')
+    megapixels:float=Field(default=1,ge=.15,le=2)
 
 
 class StoryboardPlan(ModelChoice):
@@ -111,8 +116,12 @@ def add_reference(node,asset):
 def sync_references(node,specs,canvas,user_id):
     old=node.get('production_refs',{})
     old_ids=set(old.values())
-    manual=[image for image in node.get('images',[]) if image and image.get('id') not in old_ids]
+    anchor=node.get('continuity_frame',{}) if node.get('continuity',{}).get('enabled') else {}
+    manual=[image for image in node.get('images',[]) if image and image.get('id') not in old_ids and image.get('id')!=anchor.get('asset_id')]
     node['images']=(manual+[None]*9)[:9]
+    if anchor.get('asset_id'):
+        if len(manual)>8:raise HTTPException(422,'接续参考需要预留第9图片槽')
+        node['images'][8]={'id':anchor['asset_id'],'path':anchor['url'],'name':'镜头接续参考'}
     mapping={}
     for key in node.get('asset_keys',[]):
         spec=next((a for a in specs if a['key']==key),None)
@@ -165,6 +174,9 @@ class Story:
 
     def save_assets(self,user_id,project_id,items):
         if len({item.key for item in items})!=len(items):raise HTTPException(422,'资产标识不能重复')
+        for item in items:
+            if not item.name.strip() or not item.description.strip():raise HTTPException(422,'请填写资产名称与外观描述')
+            for identifier in item.reference_ids:self.canvas.asset(user_id,identifier)
         def edit(project):
             previous=project.get('production_assets',[])
             old={item['key']:item for item in previous}
@@ -230,28 +242,14 @@ def install(app,accounts,runtime,user):
     @app.get('/story/skills')
     def skills(request:Request):
         user(request)
-        return {'items':[{'id':SKILL_ID,'name':'家庭短剧 · 表情渐变与台词语气','scope':'小说改编为剧本','installed':True,'sha256':hashlib.sha256(skill_prompt(SKILL_ID).encode()).hexdigest()},{'id':'h3-storyboard-director','name':'H3全参考导演','scope':'剧本→分镜→视频提示词','installed':True},{'id':'visual-style-bible','name':'统一视觉风格','scope':'资产图与视频风格','installed':True}]}
+        return {'items':[{'id':SKILL_ID,'name':'家庭短剧 · 表情渐变与台词语气','scope':'小说改编为剧本','installed':True,'sha256':hashlib.sha256(skill_prompt(SKILL_ID).encode()).hexdigest()},{'id':'h3-storyboard-director','name':'H3全参考导演','scope':'剧本→分镜→视频提示词','installed':True},{'id':'visual-style-bible','name':'统一视觉风格','scope':'资产图与视频风格','installed':True},{'id':'script-asset-designer','name':'剧本视觉资产设计','scope':'剧本→人物/空间/物件→静态图片','installed':True}]}
 
     @app.post('/production/assets')
     def plan_assets(body:AssetPlan,request:Request):
         return plan_assets_for(user(request),body)
 
     def plan_assets_for(account,body:AssetPlan):
-        script=runtime.canvas.script(account['id'],body.script_id)
-        project=runtime.canvas.project(account['id'],body.project_id) if body.project_id else None
-        if project and project.get('script_id')!=body.script_id:raise HTTPException(422,'剧本与项目不匹配')
-        text=script['text']
-        if body.source=='storyboard':
-            if not project:raise HTTPException(422,'请先选择分镜项目')
-            text='\n\n'.join(n.get('prompt','') for n in project['nodes'] if n.get('type')=='api')
-            if not text.strip():raise HTTPException(422,'当前分镜为空，未调用文本模型')
-        if len(text)>30000:raise HTTPException(400,'单次资产分析限3万字，请按集拆分剧本或分镜')
-        result=story.ask(body,'你是短剧美术统筹。从剧本提取需要统一外观的角色、场景、关键道具，保留剧情事实。用可用于生图的中文外观描述，角色写年龄、服装、发型等，不将剧情对白写进静帧。名称不含空格、括号或斜杠；场景仅写空间与环境，室内交代五面方位和出入口；道具仅写形态、材质、比例与标记，不写人物互动动作。返回{"assets":[{"key":"char_1","kind":"character|location|prop","name":"名称","description":"完整外观描述"}]}，最多100项，key为唯一ASCII字母数字下划线。',text)
-        try:items=AssetSave(items=result['assets']).items
-        except (KeyError,ValidationError):raise HTTPException(502,'模型资产清单格式不正确，原内容已保留') from None
-        if not items:raise HTTPException(502,'模型返回空资产清单，请重试或手动添加')
-        project=project or runtime.canvas.import_script(account['id'],body.script_id)['project']
-        return {'project':story.save_assets(account['id'],project['id'],items)}
+        return app.state.asset_pipeline.extract(account,body)
 
     @app.put('/production/projects/{project_id}/assets')
     def save_assets(project_id:str,body:AssetSave,request:Request):
@@ -262,21 +260,7 @@ def install(app,accounts,runtime,user):
         return asset_jobs_for(user(request),body)
 
     def asset_jobs_for(account,body:AssetImageJobs):
-        from studio_accounts import Generation
-        project=runtime.canvas.project(account['id'],body.project_id)
-        plan=next((p for p in runtime.catalog if p['id']==body.workflow_id and not p.get('duration_key') and not p.get('reference_required')),None)
-        if not plan:raise HTTPException(422,'请选择文生图工作流')
-        requested=list(dict.fromkeys(body.asset_keys));assets={a['key']:a for a in project.get('production_assets',[])}
-        if set(requested)-assets.keys():raise HTTPException(404,'资产不属于该项目')
-        jobs=[]
-        for key in requested:
-            item=assets[key]
-            from studio_director import style_for
-            model=Generation(workflow_id=body.workflow_id,prompt=item['name']+'。'+item['description']+'。Visual style: '+style_for(project)['prompt']+'。电影概念设定，统一外观，无字幕，无水印。',
-                project_id=project['id'],script_id=project.get('script_id'),asset_key=key,
-                idempotency_key='asset:'+hashlib.sha256((body.idempotency_key+':'+key).encode()).hexdigest())
-            payload,seconds=runtime.prepare(model,account);jobs.append(accounts.create_job(account,model.model_dump(),payload,seconds))
-        runtime.wake.set();return {'items':jobs}
+        return app.state.asset_pipeline.generate(account,body)
 
     @app.post('/production/projects/{project_id}/bind-asset')
     def bind_asset(project_id:str,body:BindAsset,request:Request):

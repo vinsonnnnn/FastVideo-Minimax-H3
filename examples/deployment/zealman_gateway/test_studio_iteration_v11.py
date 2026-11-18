@@ -119,7 +119,7 @@ def test_asset_extraction_from_storyboard_preserves_nodes_and_prompts(env):
     assert result.status_code==200,result.text
     nodes=result.json()['project']['nodes'];assert [n['id'] for n in nodes]==[n['id'] for n in before]
     assert [n['prompt'] for n in nodes]==[n['prompt'] for n in before]
-    assert calls[0][1]['messages'][1]['content']=='\n\n'.join(n['prompt'] for n in before)
+    assert json.loads(calls[0][1]['messages'][1]['content'])['script']=='\n\n'.join(n['prompt'] for n in before)
     assert two.post('/production/assets',json={'script_id':script['id'],'project_id':project['id'],'source':'storyboard'}).status_code==404
 
 
@@ -138,9 +138,9 @@ def test_release_endpoints_are_public_but_never_include_private_configuration(en
     one,two,studio,_=env
     with TestClient(studio.app) as anonymous:
         response=anonymous.get('/version');assert response.status_code==200
-        assert response.json()['product']=='LichTV' and response.json()['version']=='1.1.0'
+        assert response.json()['product']=='LichTV' and response.json()['version']==json.loads((BASE/'product-version.json').read_text())['version']
         history=anonymous.get('/releases');assert history.status_code==200
-        assert [r['version'] for r in history.json()['releases']]==['1.1.0','1.0.0']
+        assert [r['version'] for r in history.json()['releases']]==[r['version'] for r in json.loads((BASE/'release-notes.json').read_text())['releases']]
         for value in ['api_key','private/payments','accounts.sqlite3']:
             assert value not in response.text+history.text
         assert anonymous.get('/lab/cases').status_code==401

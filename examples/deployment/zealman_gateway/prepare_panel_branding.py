@@ -182,7 +182,7 @@ def version_assets(output):
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     for name in ("studio.css", "studio-home.js", "studio-home.css", "studio-covers.svg",
-                 "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js"):
+                 "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js", "studio-visual-assets.js", "studio-visual-assets.css", "studio-frame-picker.js"):
         digest.update((output / name).read_bytes())
     version = digest.hexdigest()[:12]
     mapping = {path.name: "lc-" + version + "-" + path.name for path in files}
@@ -203,7 +203,7 @@ def version_assets(output):
     checkout_js.write_text(checkout_js.read_text().replace("/studio-checkout.js'", "/studio-checkout.js?v=" + version + "'"))
     for path in output.glob('studio-*.js'):
         text=path.read_text()
-        for name in ['studio-lab.js','studio-style-picker.js','studio-releases.js']:
+        for name in ['studio-lab.js','studio-style-picker.js','studio-releases.js','studio-visual-assets.js','studio-frame-picker.js']:
             text=text.replace('/'+name+"'",'/'+name+'?v='+version+"'")
         path.write_text(text)
     index = output / "index.html"
@@ -215,6 +215,7 @@ def version_assets(output):
                                      '<link rel="stylesheet" href="/studio-assets.css?v=' + version + '">\n'
                                      '<link rel="stylesheet" href="/studio-production.css?v=' + version + '">\n'
                                      '<link rel="stylesheet" href="/studio-library.css?v=' + version + '">\n'
+                                     '<link rel="stylesheet" href="/studio-visual-assets.css?v=' + version + '">\n'
                                      '<script type="module" src="/studio-home.js?v=' + version + '"></script>\n</head>')
     index.write_text(html)
     (output / "release.json").write_text(json.dumps({"version": version, "assets": mapping, **metadata}, ensure_ascii=False))
@@ -249,7 +250,7 @@ def main():
     resources = Path(__file__).parent / "panel_branding"
     shutil.copy2(resources / "brand.svg", args.output / "brand.svg")
     shutil.copy2(resources / "studio.css", args.output / "studio.css")
-    for name in ("studio-home.js", "studio-home.css", "studio-covers.svg", "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js"):
+    for name in ("studio-home.js", "studio-home.css", "studio-covers.svg", "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js", "studio-visual-assets.js", "studio-visual-assets.css", "studio-frame-picker.js"):
         shutil.copy2(resources / name, args.output / name)
     shutil.copytree(resources / "style-previews", args.output / "style-previews")
     (args.output / "html").mkdir(exist_ok=True)
