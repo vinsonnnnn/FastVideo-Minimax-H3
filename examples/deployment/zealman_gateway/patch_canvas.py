@@ -41,6 +41,14 @@ def patch_canvas(source):
     marker='function jd({project:t,onCommit:i,onClose:o,onOpenSettings:r,onGoHistory:a}){'
     if source.count(marker)!=1:raise ValueError('Canvas project component changed')
     source=source.replace(marker,marker+'e.useEffect(()=>{window.__LICHTV_CANVAS_PROJECT__={id:t.id,script_id:t.script_id};return()=>{if(window.__LICHTV_CANVAS_PROJECT__?.id===t.id)window.__LICHTV_CANVAS_PROJECT__=null}},[t.id]);')
+    delayed_commit = ('),e.useEffect(()=>{const e=window.setTimeout(()=>B.current({title:g,view:b,apiMode:v,apiGlobal:N,'
+                      'nodes:_.current.map(e=>({...e,type:xd(e.type)})),edges:[]}),360);return()=>window.clearTimeout(e)},[g,b,x,v,N])')
+    commit_edits = (');const _lcCommitted=e.useRef([g,b,x,v,N]);e.useEffect(()=>{const parts=[g,b,x,v,N];'
+                    'if(parts.every((part,index)=>Object.is(part,_lcCommitted.current[index])))return;'
+                    '_lcCommitted.current=parts;B.current({title:g,view:b,apiMode:v,apiGlobal:N,'
+                    'nodes:_.current.map(node=>({...node,type:xd(node.type)})),edges:[]})},[g,b,x,v,N])')
+    if source.count(delayed_commit)!=1:raise ValueError('Canvas project commit changed')
+    source=source.replace(delayed_commit, commit_edits)
     # The canonical graph already accepts empty optional reference slots.
     # Sending manufactured blank uploads would add unrelated subjects.
     blank='if(!n){const n=await Fa("image"),t=await c("image-mirror",n.bytes,async()=>({name:n.name,bytes:n.bytes,mime:n.mime}));a[ji[f]]=t.name,Fr(e,"info",`${l(t.cached)}空白图 → ${ji[f]}（图${f+1}空位）`);continue}'

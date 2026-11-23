@@ -116,19 +116,26 @@ async function navigate(page, subPage) {
   window.dispatchEvent(new CustomEvent("liancheng:navigate",{detail:{page,subPage}}));
 }
 async function canvas(action="open", detail={}) {
-  await navigate("zealman-h3canvas");
-  await waitFor(()=>window.__LIANCHENG_CANVAS_READY__);
-  return new Promise((resolve,reject)=>{
-    const requestId=globalThis.crypto?.randomUUID?.() || String(Date.now());
-    const timer=setTimeout(()=>{window.removeEventListener("liancheng:canvas-result",done);reject(new Error("画布未响应，请重新打开"));},15000);
-    function done(e) {
-      if (e.detail.requestId!==requestId) return;
-      clearTimeout(timer);window.removeEventListener("liancheng:canvas-result",done);
-      e.detail.error?reject(new Error(e.detail.error)):resolve(e.detail);
-    }
-    window.addEventListener("liancheng:canvas-result",done);
-    window.dispatchEvent(new CustomEvent("liancheng:canvas-project",{detail:{action,...detail,requestId}}));
-  });
+  const root = $("#root");
+  if (root) root.inert = true;
+  try {
+    await navigate("zealman-h3canvas");
+    await waitFor(()=>window.__LIANCHENG_CANVAS_READY__);
+    await new Promise((resolve,reject)=>{
+      const requestId=globalThis.crypto?.randomUUID?.() || String(Date.now());
+      const timer=setTimeout(()=>{window.removeEventListener("liancheng:canvas-result",done);reject(new Error("画布未响应，请重新打开"));},15000);
+      function done(e) {
+        if (e.detail.requestId!==requestId) return;
+        clearTimeout(timer);window.removeEventListener("liancheng:canvas-result",done);
+        e.detail.error?reject(new Error(e.detail.error)):resolve(e.detail);
+      }
+      window.addEventListener("liancheng:canvas-result",done);
+      window.dispatchEvent(new CustomEvent("liancheng:canvas-project",{detail:{action,...detail,requestId}}));
+    });
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  } finally {
+    if (root) root.inert = false;
+  }
 }
 function modal(title, content, onSubmit) {
   const dialog=document.createElement("dialog");dialog.className="st-dialog";
