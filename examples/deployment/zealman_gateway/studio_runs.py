@@ -102,7 +102,7 @@ class Runs:
                     self.save(identifier,state,'assets');return
                 if stage=='assets':
                     if not project.get('production_assets'):
-                        project=self.app.state.production_actions['assets'](user,AssetPlan(script_id=project['script_id']))['project']
+                        project=self.app.state.production_actions['assets'](user,AssetPlan(script_id=project['script_id'],project_id=project['id']))['project']
                     missing=[a['key'] for a in project['production_assets'] if not a.get('image_ids')]
                     if not missing:self.save(identifier,state,'storyboard','done' if body.stop_after=='assets' else 'waiting');return
                     if len(missing)>20:raise HTTPException(422,'一键制作最多20项资产，请在资产图模块分批生成')

@@ -94,6 +94,13 @@ class ShotSpec(BaseModel):
     asset_keys:list[str]=Field(default_factory=list,max_length=9)
 
 
+class ShotVideo(BaseModel):
+    workflow_id: str = Field(min_length=1, max_length=200)
+    aspect_ratio: str = '16:9 (Widescreen)'
+    megapixels: float | None = Field(default=None, ge=0.15, le=2)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
 class ShotSave(BaseModel):
     shots:list[ShotSpec]=Field(min_length=1,max_length=200)
 
@@ -290,6 +297,30 @@ def install(app,accounts,runtime,user):
     @app.put('/production/projects/{project_id}/shots')
     def save_shots(project_id:str,body:ShotSave,request:Request):
         return {'project':story.save_shots(user(request)['id'],project_id,body.shots)}
+
+    @app.post('/production/projects/{project_id}/shots/{shot_id}/video')
+    def generate_shot(project_id: str, shot_id: str, body: ShotVideo, request: Request):
+        from studio_accounts import Generation, VIDEO_RATIOS
+        account = user(request)
+        project = runtime.canvas.project(account['id'], project_id)
+        shot = next((node for node in project['nodes'] if node['id'] == shot_id and node['type'] == 'api'), None)
+        if not shot:
+            raise HTTPException(404, '镜头不存在')
+        if not shot.get('prompt', '').strip():
+            raise HTTPException(422, '请先填写并保存镜头描述')
+        plan = next((item for item in runtime.catalog if item['id'] == body.workflow_id and item.get('duration_key')), None)
+        if not plan or body.aspect_ratio not in VIDEO_RATIOS:
+            raise HTTPException(422, '请选择有效的视频工作流和画幅')
+        images = [(image.get('path') or image.get('url') or '') if image else '' for image in shot.get('images', [])][:9]
+        if not plan.get('reference_required') and (any(images) or shot.get('continuity', {}).get('enabled')):
+            raise HTTPException(422, '该镜头已关联图片，请选择支持图片参考的工作流')
+        generation = Generation(**body.model_dump(), prompt=shot['prompt'], images=images,
+                                seconds=int(shot.get('api', {}).get('duration', 5)),
+                                project_id=project_id, script_id=project.get('script_id'), scene_id=shot_id)
+        payload, seconds = runtime.prepare(generation, account)
+        job = accounts.create_job(account, generation.model_dump(), payload, seconds)
+        runtime.wake.set()
+        return job
 
     @app.get('/production/projects/{project_id}/videos')
     def videos(project_id:str,request:Request):

@@ -16,9 +16,8 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
   async function load() {
     const data=await request('/library');
     Object.assign(state,data);
-    const response=await fetch('/api/workflow/list',{cache:'no-store'});
-    const list=await response.json();
-    state.workflows=(list.workflows||[]).filter(w=>/^API-(A|B|C|D|T)/.test(w.id));
+    state.workflows=(await request('/production/image-workflows')).items;
+    if(!state.workflows.some(w=>w.id===state.workflow?.id))state.workflow=null;
     if(!state.workflow){const selected=state.defaults.image;state.workflow=state.workflows.find(w=>selected?.provider_id==='comfyui'&&w.id===selected.model)||state.workflows.find(w=>w.id.startsWith('API-B18'))||state.workflows[0]||null;if(selected&&selected.provider_id!=='comfyui'){state.imageMode='api';state.providerId=selected.provider_id;state.model=selected.model;}}
     refresh();
   }
@@ -35,12 +34,12 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
   function novelView(){
     const novel=state.novel;
     return heading('STORY LIBRARY','先让一个好故事，住进来。','导入和管理原著，在准备好之后，单独进入剧本创作。',
-      button('下一步：剧本 →','novel-to-script','arrow',true,state.novel?'':'disabled')+imports('novel'))+
+      button('AI 写小说','generate-novel','sparkle')+imports('novel'))+
       `${importInputs('novel')}
       <section class="ws-split ws-library-layout"><aside class="ws-panel ws-library"><div class="ws-panel-title"><h2>我的原著 <span>${state.novels.length}</span></h2><span class="ws-soft">当前账号</span></div>
       <div class="ws-dropzone" data-ws-drop="novel">${icon('upload')}<strong>${state.busy==='upload'?'正在解析文档…':'拖入文件，或点击上传'}</strong><span>TXT / MD / DOCX / PDF · 最大20MiB</span></div>
       <div class="ws-document-list">${state.novels.map(n=>`<button class="ws-document ${novel?.id===n.id?'selected':''}" data-ws-action="open-novel" data-id="${n.id}"><span class="ws-document-icon">${icon('book')}</span><span><strong>${esc(n.title)}</strong><small>${count(n.characters)} 字 · ${n.chapters} 章 · ${esc(n.filename.split('.').pop().toUpperCase())}</small></span>${icon('chevron')}</button>`).join('')||'<p class="ws-list-empty">还没有上传原著</p>'}</div></aside>
-      <article class="ws-panel ws-reader">${novel?`<header class="ws-reader-header"><div><span class="ws-tag">原著正文</span><h2>${esc(novel.title)}</h2><p>${count(novel.characters)} 字 · ${novel.chapters} 章</p></div><div>${button('Skill生成剧本','novel-adapt','sparkle',true)}${button('下一步：剧本 →','novel-to-script','arrow',true)}${button('删除原著','delete-novel','trash')}</div></header><pre class="ws-novel-text">${esc(novel.text)}</pre><footer class="ws-reader-footer"><span>原文和改编剧本分别保存</span>${button('移除这份原著','delete-novel','trash')}</footer>`:
+      <article class="ws-panel ws-reader">${novel?`<header class="ws-reader-header"><div><span class="ws-tag">原著正文</span><h2>${esc(novel.title)}</h2><p>${count(novel.characters)} 字 · ${novel.chapters} 章</p></div><div>${button('Skill生成剧本','novel-adapt','sparkle',true)}${button('手动带入剧本 →','novel-to-script','arrow',true)}${button('删除原著','delete-novel','trash')}</div></header><pre class="ws-novel-text">${esc(novel.text)}</pre><footer class="ws-reader-footer"><span>原文和改编剧本分别保存</span>${button('移除这份原著','delete-novel','trash')}</footer>`:
         empty('book','每一个镜头，都从故事开始','上传小说后可在这里阅读原文。扫描版PDF请先识别文字。',button('选择原著文件','upload-novel','upload',true))}</article></section>`;
   }
   function sceneRows(text){
@@ -70,12 +69,12 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
     return heading('VISUAL STUDIO','让角色与场景，先有一个模样。','本机ComfyUI工作流与外部API分开选择，模型来源与配置状态清晰可见。',
       button('模型与API分组','image-models','settings'))+
       `<section class="ws-panel ws-image-studio"><div class="ws-image-toolbar"><div class="ws-segment"><button data-ws-action="image-local" class="${state.imageMode==='local'?'selected':''}">${icon('layers')}ComfyUI 工作流</button><button data-ws-action="image-api" class="${state.imageMode==='api'?'selected':''}">${icon('cloud')}API 生图</button></div><span class="ws-tag ${state.imageMode==='local'?'ws-green':''}">${state.imageMode==='local'?'本机工作流':provider?'已配置API分组':'尚未配置API'}</span></div>
-      <div class="ws-image-grid"><aside class="ws-image-controls">${state.imageMode==='local'?`<label class="ws-label">选择生图工作流<select id="ws-image-workflow">${state.workflows.map(w=>`<option value="${esc(w.id)}" ${current?.id===w.id?'selected':''}>${esc(w.name||w.id)}</option>`).join('')}</select></label><p class="ws-helper">直接调用当前5090上的已注册工作流。模型、采样与后处理沿用所选模板。</p>`:
+      <div class="ws-image-grid"><aside class="ws-image-controls">${state.imageMode==='local'?`<label class="ws-label">选择生图工作流<select id="ws-image-workflow">${state.workflows.map(w=>`<option value="${esc(w.id)}" ${current?.id===w.id?'selected':''}>${esc(w.name||w.id)}</option>`).join('')}</select></label><p class="ws-helper">图片任务进入 GPU 队列。生成后可在「我的图片素材」中复用。</p>`:
       `<label class="ws-label">API分组<select id="ws-image-provider"><option value="">请选择已配置分组</option>${providers.map(p=>`<option value="${p.id}" ${provider?.id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="ws-label">图像模型<select id="ws-image-model">${(provider?.models||[]).map(m=>`<option ${m===(state.model||selected?.model)?'selected':''}>${esc(m)}</option>`).join('')}</select></label>${providers.length?'':button('添加API分组','image-models','plus')}`}
       <label class="ws-label">画面描述<textarea id="ws-image-prompt" rows="7" placeholder="描述人物、场景、构图与光线…">${esc(state.imagePrompt)}</textarea></label>
       <div class="ws-inline-fields"><label class="ws-label">画幅<select id="ws-image-ratio"><option value="16:9" ${state.imageRatio==='16:9'?'selected':''}>16:9 横屏</option><option value="9:16" ${state.imageRatio==='9:16'?'selected':''}>9:16 竖屏</option><option value="1:1" ${state.imageRatio==='1:1'?'selected':''}>1:1 方形</option></select></label><label class="ws-label">基础尺寸<select id="ws-image-quality"><option value="0.4" ${state.imageQuality==='0.4'?'selected':''}>0.4 MP</option><option value="1" ${state.imageQuality==='1'?'selected':''}>1 MP</option><option value="2" ${state.imageQuality==='2'?'selected':''}>2 MP</option></select></label></div>
-      ${state.imageMode==='local'?`<label class="ws-reference">${icon('image')}<span>${esc(state.imageRef?.name||'添加参考图（按工作流需要）')}</span><input type="file" id="ws-image-reference" accept="image/*" hidden></label>`:''}
-      <button class="ws-button ws-primary ws-generate" data-ws-action="generate-image" ${state.busy==='image'?'disabled':''}>${icon('sparkle')}${state.busy==='image'?'正在生成…':'生成图像'}</button><p class="ws-helper">${state.imageMode==='local'?'生成会占用当前5090；二采或放大可能改变最终尺寸。':'外部API费用按供应商规则结算。'}</p></aside>
+      ${state.imageMode==='local'&&current?.reference_slots?`<label class="ws-reference">${icon('image')}<span>${esc(state.imageRef?.display_name||(current?.reference_required?'上传必需参考图':'添加参考图'))}</span><input type="file" id="ws-image-reference" accept="image/*" hidden></label>`:''}
+      <button class="ws-button ws-primary ws-generate" data-ws-action="generate-image" ${state.busy==='image'||state.imageMode==='local'&&(!current||current.reference_required&&!state.imageRef)?'disabled':''}>${icon('sparkle')}${state.busy==='image'?'正在生成…':'生成图像'}</button><p class="ws-helper">${state.imageMode==='local'?'生成会占用当前5090；二采或放大可能改变最终尺寸。':'外部API费用按供应商规则结算。'}</p></aside>
       <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果"><a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
   }
   function exportView(){
@@ -111,7 +110,7 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
   function paste(kind){modal('粘贴'+(kind==='novel'?'小说':'剧本'),`<label class="ws-label">名称<input name="title" required maxlength="120" placeholder="输入作品名称"></label><label class="ws-label">正文<textarea name="text" rows="14" required maxlength="${kind==='novel'?2000000:500000}" placeholder="直接粘贴完整正文；小说最多200万字，剧本最多50万字。"></textarea></label><footer><button type="submit" class="ws-button ws-primary">保存${kind==='novel'?'小说':'剧本'}</button></footer>`,async form=>{const item=await request('/documents/paste',json('POST',{kind,title:form.elements.title.value,text:form.elements.text.value}));if(kind==='novel')state.novel=item;else state.script=item;await load();go(kind==='novel'?'novels':'scripts');toast('正文已保存');});}
   function adaptDialog(){
     if(!state.novel)throw Error('请先选择原著');
-    const selected=state.defaults.text;if(!selected){toast('请先配置文本模型并设为默认，Skill会通过该模型生成剧本');modelDialog('text');return;}
+    const selected=state.defaults.text;if(!selected){modelDialog('text');toast('请配置文本模型并设为默认，再用 Skill 改编',true);return;}
     const length=state.novel.text.length;
     modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。</p><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
       const start=Number(form.elements.start.value)-1,end=Number(form.elements.end.value);if(end<=start||end-start>30000)throw Error('每批请选择1–30000字原文');
@@ -168,41 +167,39 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
     dialog.classList.add('ws-provider-dialog');
   }
   async function localGenerate(){
-    if(!state.workflow)throw new Error('请先选择本机图像工作流');
-    const response=await fetch('/api/workflow/config/'+encodeURIComponent(state.workflow.id));const config=await response.json();
-    const cfg=config.api_config||config.apiConfig;
-    if(!cfg)throw new Error('工作流参数未公开，请在高级工具中查看');
-    const values={};let promptSet=false;
-    for(const [key,on] of Object.entries(cfg.enabledParams||{})){
-      if(!on)continue;
-      const alias=cfg.apiNames?.[key]||key;
-      if(/^ref_image_/.test(alias)){values[alias]=alias==='ref_image_0'?state.imageRef?.name||null:null;continue;}
-      if(/seed/i.test(alias)){values[alias]=Math.floor(Math.random()*1000000000);continue;}
-      if(!promptSet && /prompt|text|提示词/i.test(alias) && !/negative|负/i.test(alias)){values[alias]=state.imagePrompt;promptSet=true;}
-      else if(alias==='megapixels')values[alias]=Number(state.imageQuality);
-      else if(alias==='aspect_ratio')values[alias]=({'16:9':'16:9 (Widescreen)','9:16':'9:16 (Portrait Widescreen)','1:1':'1:1 (Square)'})[state.imageRatio];
-    }
-    if(!promptSet)throw new Error('该工作流没有公开文本输入，请选择其他工作流或使用原生参数页');
-    const submitted=await fetch('/api/workflow/generate',json('POST',{workflow_id:state.workflow.id,input_values:values,source:'api',client_id:'lichtv-studio-'+Date.now()}));
-    const task=await submitted.json();if(!submitted.ok||!task.prompt_id)throw new Error(task.detail||task.error||'任务提交失败');
-    state.imageStatus='任务已提交 · '+task.prompt_id;refresh();
-    const began=Date.now();
-    while(Date.now()-began<30*60*1000){
+    const workflow=state.workflow;
+    if(!workflow)throw Error('请先选择生图工作流');
+    if(workflow.reference_required&&!state.imageRef)throw Error('此工作流需要先上传参考图片');
+    const aspect_ratio=({'16:9':'16:9 (Widescreen)','9:16':'9:16 (Portrait Widescreen)','1:1':'1:1 (Square)'})[state.imageRatio];
+    const body={workflow_id:workflow.id,prompt:state.imagePrompt,aspect_ratio,megapixels:Number(state.imageQuality),
+      images:state.imageRef&&workflow.reference_slots?[state.imageRef.url||state.imageRef.name]:[]};
+    const fingerprint=JSON.stringify(body);
+    if(state.imageSubmission?.fingerprint!==fingerprint)state.imageSubmission={fingerprint,key:crypto.randomUUID()};
+    const task=await request('/accounts/jobs',json('POST',{...body,idempotency_key:state.imageSubmission.key}));
+    state.imageSubmission=null;
+    let job=task;
+    const deadline=Date.now()+5*60*1000;
+    while(['queued','preparing','submitting','running'].includes(job.status)&&Date.now()<deadline){
+      state.imageStatus=job.wait_reason||({queued:'已排队',preparing:'正在准备素材',submitting:'正在提交到生成节点',running:'正在生成图片'})[job.status];
+      refresh();
       await new Promise(resolve=>setTimeout(resolve,2500));
-      const result=await(await fetch('/api/workflow/result?prompt_id='+encodeURIComponent(task.prompt_id),{cache:'no-store'})).json();
-      if(result.pending!==false)continue;
-      if(result.error)throw new Error(typeof result.error==='string'?result.error:'工作流执行失败，请查看任务列表');
-      const urls=[];
-      function walk(value){if(!value||typeof value!=='object')return;if(value.url && (value.type==='image'||/\.(png|jpe?g|webp)/i.test(value.url)||/\.(png|jpe?g|webp)$/i.test(value.filename||'')))urls.push(value.url);Object.values(value).forEach(walk);}
-      walk(result.results||result);
-      if(!urls.length)throw new Error('任务已结束，但没有返回可预览的图片，请到我的资产查看');
-      return urls[0];
+      job=await request('/accounts/jobs/'+task.id);
     }
-    throw new Error('已等待30分钟，任务可能仍在后台，请到任务列表查看');
+    if(job.status!=='done')throw Error(job.error||job.wait_reason||'任务仍在后台，请到任务列表查看进度');
+    const findImage=value=>{
+      if(!value||typeof value!=='object')return null;
+      if(value.type==='image'&&value.url)return value.url;
+      for(const child of Object.values(value)){const url=findImage(child);if(url)return url;}
+      return null;
+    };
+    const url=findImage(job.result);
+    if(!url)throw Error('任务已完成，但未找到图片，请在任务列表检查产出');
+    return url;
   }
   async function generateImage(){
+    if(state.busy==='image')return;
     if(!state.imagePrompt.trim())throw new Error('请先填写画面描述');
-    state.busy='image';state.imageStatus='正在准备生成任务…';refresh();
+    state.busy='image';state.imageURL='';sessionStorage.removeItem('lichtv-last-image');state.imageStatus='正在准备生成任务…';refresh();
     try{
       if(state.imageMode==='local')state.imageURL=await localGenerate();
       else{
@@ -225,6 +222,13 @@ export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go
       case 'import-script':document.querySelector('#ws-script-file').click();break;
       case 'folder-novel':document.querySelector('#ws-novel-folder').click();break;
       case 'folder-script':document.querySelector('#ws-script-folder').click();break;
+      case 'generate-novel': {
+        if(!state.defaults.text){modelDialog('text');toast('保存并设为默认后，即可生成小说',true);break;}
+        modal('AI 写小说',`<label class="ws-label">标题（可选）<input name="title" maxlength="120"></label><label class="ws-label">故事创意<textarea name="idea" rows="6" maxlength="4000" required placeholder="写下人物、冲突与结局方向"></textarea></label><footer><button class="ws-button ws-primary" type="submit">生成并保存小说</button></footer>`,async form=>{
+          state.novel=await request('/novels/generate',json('POST',{title:form.elements.title.value,idea:form.elements.idea.value}));
+          await load();go('novels');toast('小说已保存，可继续改编剧本');
+        });break;
+      }
       case 'paste-novel':paste('novel');break;
       case 'paste-script':paste('script');break;
       case 'novel-adapt':adaptDialog();break;

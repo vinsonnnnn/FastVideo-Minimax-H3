@@ -289,6 +289,24 @@ class StatusInput(Input):
     status: str
 
 
+VIDEO_QUALITIES = (0.4, 0.9, 2.0)
+VIDEO_RATIOS = {'16:9 (Widescreen)': 16/9, '9:16 (Portrait Widescreen)': 9/16, '1:1 (Square)': 1}
+
+
+def video_dimensions(aspect_ratio, megapixels):
+    import math
+    ratio = VIDEO_RATIOS[aspect_ratio]
+    pixels = 1024 * 1024 * megapixels
+    return tuple(round(math.sqrt(area) / 32) * 32 for area in (pixels * ratio, pixels / ratio))
+
+
+def video_qualities(plan):
+    fields = {key.split(':', 1)[1] for key, enabled in plan['workflow_template']['_api_config']['enabledParams'].items() if enabled}
+    if {'aspect_ratio', 'megapixels'} <= fields or plan['id'].startswith('API-U03'):
+        return VIDEO_QUALITIES
+    return ()
+
+
 class Generation(Input):
     asset_key: str | None = Field(default=None,max_length=64)
     workflow_id: str = Field(min_length=1, max_length=200)
@@ -325,6 +343,8 @@ class Runtime:
         plan = next((item for item in self.catalog if item['id'] == body.workflow_id), None)
         if not plan:
             raise HTTPException(422, '该工作流尚未开放积分生成，请选择已接入的工作流')
+        if plan.get('duration_key') and body.megapixels is not None and body.megapixels not in video_qualities(plan):
+            raise HTTPException(422, '该视频工作流未开放所选分辨率')
         dependency=None
         if hasattr(self,'director'):body,dependency=self.director.submission(body,user,plan)
         requested_images = body.images or ([body.image] if body.image else [])
@@ -362,19 +382,19 @@ class Runtime:
                 index=image_fields[node+':image'];value=bool(index<len(resolved_images) and resolved_images[index])
             elif field in ('prompt', 'text', 'positive') and not prompt_set:
                 value, prompt_set = body.prompt, True
+            if not plan.get('duration_key') and (field=='seed' or alias.endswith(':seed')) and type(value) is int:
+                value = secrets.randbelow(2**31)
             if field=='aspect_ratio' and body.aspect_ratio is not None:value=body.aspect_ratio
-            if not plan.get('duration_key') and field=='megapixels' and body.megapixels is not None:value=body.megapixels
+            if field=='megapixels' and body.megapixels is not None:value=body.megapixels
             if not plan.get('duration_key') and body.aspect_ratio and field in ('width','height','自定义宽','自定义高'):
                 import math
                 ratio={'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[body.aspect_ratio]
                 pixels=1024*1024*(body.megapixels or 1)
                 value=round(math.sqrt(pixels*ratio if field in ('width','自定义宽') else pixels/ratio)/32)*32
-            if plan.get('duration_key') and alias in ('param_4','param_5') and body.aspect_ratio:
-                import math
-                ratio={'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[body.aspect_ratio]
-                width=round(math.sqrt(1024*1024*.4*ratio)/32)*32
-                height=round(math.sqrt(1024*1024*.4/ratio)/32)*32
-                value=width if alias=='param_4' else height
+            if plan.get('duration_key') and alias in ('param_4','param_5') and (body.aspect_ratio or body.megapixels):
+                ratio = body.aspect_ratio or '16:9 (Widescreen)'
+                width, height = video_dimensions(ratio, body.megapixels or 0.4)
+                value = width if alias == 'param_4' else height
             if plan.get('duration_key') == key:
                 value = str(body.seconds) if isinstance(value, str) else body.seconds
             values[alias] = value
@@ -596,7 +616,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
     def workflows(request: Request):
         user(request)
         return {'items': [{'id': item['id'], 'category': item['category'], 'credits_per_second': 2 if item.get('duration_key') else 0,
-                           'reference_required': item.get('reference_required', False)} for item in runtime.catalog]}
+                           'reference_required': item.get('reference_required', False),
+                           'video_qualities': video_qualities(item) if item.get('duration_key') else []} for item in runtime.catalog]}
 
     @app.post('/accounts/jobs')
     def generate(body: Generation, request: Request):
@@ -611,6 +632,13 @@ def install(app, root, panel, catalog=None, start_worker=True):
         account = user(request)
         return {'items': [accounts.job_public(row) for row in accounts.rows('SELECT * FROM jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (account['id'],))],
                 'queue_size': accounts.rows("SELECT count(*) AS n FROM jobs WHERE status IN ('queued','preparing','running','submitting','review')")[0]['n']}
+
+    @app.get('/accounts/jobs/{job_id}')
+    def job_status(job_id: str, request: Request):
+        rows = accounts.rows('SELECT * FROM jobs WHERE id=? AND user_id=?', (job_id, user(request)['id']))
+        if not rows:
+            raise HTTPException(404, '任务不存在')
+        return accounts.job_public(rows[0])
 
     @app.post('/accounts/jobs/{job_id}/cancel')
     def cancel(job_id: str, request: Request):
@@ -719,14 +747,17 @@ def install(app, root, panel, catalog=None, start_worker=True):
                         match=re.fullmatch(r'ref_image_(\d+)',alias)
                         images[int(match[1]) if match else 0]=values[alias]
                         image=values[alias] if image is None else image
-                if field=='aspect_ratio' or not plan.get('duration_key') and field=='megapixels':
+                if field in ('aspect_ratio', 'megapixels'):
                     options[field] = values[alias]
                 if key == plan.get('duration_key'):
                     seconds = values[alias]
             if plan.get('duration_key') and 'param_4' in values and 'param_5' in values:
                 try:
-                    ratio=float(values['param_4'])/float(values['param_5'])
-                    options['aspect_ratio']=min({'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1},key=lambda key:abs({'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[key]-ratio))
+                    width, height = float(values['param_4']), float(values['param_5'])
+                    ratio = width / height
+                    options['aspect_ratio'] = min(VIDEO_RATIOS, key=lambda key: abs(VIDEO_RATIOS[key]-ratio))
+                    if plan['id'].startswith('API-U03'):
+                        options['megapixels'] = min(VIDEO_QUALITIES, key=lambda quality: abs(width*height - 1024*1024*quality))
                 except (TypeError,ValueError,ZeroDivisionError):raise HTTPException(422,'画幅参数不正确') from None
             try:
                 context=body.get('canvas_context') or {}

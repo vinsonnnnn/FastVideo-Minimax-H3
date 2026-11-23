@@ -8,7 +8,7 @@ import json
 
 def presets():
     common={'provider':'mirror','audios':0,'videos':0,'durationDefault':5,'durationOptions':list(range(1,16)),
-            'megapixelsOptions':[.4],'megapixelsDefault':.4,'megapixelsLabel':'基础分辨率','sizeMultiple':32,
+            'megapixelsOptions':[.4,.9,2],'megapixelsDefault':.4,'megapixelsLabel':'基础分辨率','sizeMultiple':32,
             'note':'GPU资源池账号队列 · 每秒2积分 · 生成失败退回积分'}
     reference=[]
     for workflow,label in [('API-U00-闹闹版_s','U00 · H3多参考'),('API-U06V9-9图3音','U06V9 · H3多参考'),('API-U22-9图3音','U22 · H3多参考'),('API-U30','U30 · H3多参考')]:

@@ -408,6 +408,30 @@ def set_default(body: DefaultInput):
     return body.model_dump()
 
 
+class NovelIdea(BaseModel):
+    idea: str = Field(min_length=1, max_length=4000)
+    title: str = Field(default='', max_length=120)
+
+
+@app.post('/novels/generate')
+def generate_novel(body: NovelIdea):
+    from studio_story import ModelChoice, completion_text
+    if not body.idea.strip():
+        raise HTTPException(422, '请先填写故事创意')
+    provider, model = app.state.story.model(ModelChoice())
+    response = remote_json(provider, '/chat/completions', {
+        'model': model, 'stream': False,
+        'messages': [
+            {'role': 'system', 'content': '根据创意写一篇完整的中文短篇小说。约1000至2500字，只输出小说正文。保留人物、关键事件及因果，按场景自然推进。'},
+            {'role': 'user', 'content': body.idea},
+        ],
+    })
+    item = document_record('novel', body.title or body.idea.strip()[:30], completion_text(response))
+    item.update(source_kind='ai_novel', model=model)
+    save_documents('novel', [item])
+    return item
+
+
 class AdaptInput(BaseModel):
     novel_id: str
     provider_id: str

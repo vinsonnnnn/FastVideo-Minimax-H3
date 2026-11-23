@@ -250,7 +250,7 @@ class Director:
             if mode=='at' and timestamp>=duration:raise HTTPException(422,'所选时间超出视频，请重新选择')
             index=(min(count-1,int(round(timestamp*count/duration))) if mode=='at' else count-1 if mode=='last' else random.Random(source_job_id+':'+str(seed)).randrange(count))
             target=Path(temporary)/'frame.png'
-            try:subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',str(source),'-vf',f'select=eq(n\\,{index})','-vsync','vfr','-frames:v','1',str(target)],check=True,timeout=120,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            try:subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',str(source),'-vf',f'select=eq(n\\,{index})','-fps_mode','vfr','-frames:v','1',str(target)],check=True,timeout=120,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
             except (subprocess.SubprocessError,OSError):raise HTTPException(502,'视频提帧失败，请重新生成或更换参考帧') from None
             saved=self.canvas.upload(user_id,('尾帧' if mode=='last' else '选定帧' if mode=='at' else '随机帧')+f'_{index}.png',target.read_bytes())
             asset=self.canvas.asset(user_id,saved['asset_id'])
