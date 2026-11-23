@@ -1,5 +1,5 @@
 /* Document-first creation workspace; existing GPU APIs remain authoritative. */
-export function createStudioWorkspace({icon, toast, modal, navigate, refresh, go, openCanvas, openAssets, openStoryboard}) {
+export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanvas, openAssets, openStoryboard}) {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const state = {novels:[],scripts:[],providers:[],defaults:{},workflows:[],novel:null,script:null,
     exportProjectId:'',exportProjectTitle:'',imageMode:'local',workflow:null,workflowConfig:null,imagePrompt:'',imageRef:null,imageURL:sessionStorage.getItem('lichtv-last-image')||'',

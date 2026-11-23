@@ -127,6 +127,7 @@ def patch_bundle(source, name):
         "ZEALMAN": "LichTV",
         "Zealman": "LichTV",
         "Control Panel 3.0": "短剧制作平台",
+        "镜像内H3使用技巧": "LichTV 短剧制作指南",
         "zealman面板地址": "制作平台地址",
         "zealman插件": "工作流插件",
         "zealman API 控制台": "LichTV 工作流控制台",

@@ -42,21 +42,18 @@ const icons = {
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
 };
 const icon = (name, cls = "") => `<svg class="st-icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.sparkle}</svg>`;
-const tool = (id, label, symbol, page, subPage, hint) => ({id, label, symbol, page, subPage, hint});
 const tools = [
-  tool("h3", "H3 多参考", "layers", "quick-generate", "u00n-minimax-h3-naonao", "图片与声音，一起进入镜头"),
-  tool("character", "角色设定", "person", "quick-generate", "t4-krea2-character-sheet", "构建角色的统一形象"),
-  tool("video", "视频生成", "video", "quick-generate", "u6-minimax-h3-composer", "使用参考素材创作镜头"),
-  tool("image", "图像编辑", "image", "quick-generate", "p18-klein9b-drama-multi-edit", "编辑人物、服装和场景"),
-  tool("voice", "声音克隆", "audio", "quick-generate", "j-single-voice-clone", "用参考人声生成对白"),
-  tool("storyboard", "分镜创作", "grid", "quick-generate", "d14-flux-klein-storyboard", "探索场景与镜头角度"),
-  tool("upscale", "画质增强", "sparkle", "quick-generate", "m02-seedvr2-upscale", "为图像补充更多细节"),
+  {id:"video", label:"视频生成", symbol:"video", view:"video-create", hint:"用 H3 生成单镜头或批量视频"},
+  {id:"character", label:"角色设定", symbol:"person", view:"asset-plan", hint:"管理角色、场景和物件"},
+  {id:"image", label:"独立生图", symbol:"image", view:"images", hint:"生成图片并保存到素材库"},
+  {id:"storyboard", label:"分镜创作", symbol:"grid", view:"storyboard", hint:"编排镜头与参考素材"},
 ];
+const nativePages = new Set(["zealman-h3canvas", "basic-tutorial", "api-docs"]);
 const state = {view:"home", projects:[], connected:null, count:0, requested:null, lastPage:null};
 installCanvasDraft({modal,toast});
 const framePicker=installFramePicker({modal,toast});
 const workspaceViews = new Set(['novels','scripts','images','export']);
-const workspace = createStudioWorkspace({icon,toast,modal,navigate,
+const workspace = createStudioWorkspace({icon,toast,modal,
   refresh:()=>{if(state.view!=='native')renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openAssets:async id=>{const response=await fetch('/studio-api/canvas/import-script',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script_id:id})});const data=await response.json();if(!response.ok)throw Error(data.detail);production.state.projectId=data.project.id;setView('visual-style');},openStoryboard:id=>production.open('storyboard',id)});
 const memberViews = new Set(['wallet','video-create','member-jobs','members-admin']);
 const membership = createMembership({toast,modal,refresh:()=>{if(state.view!=='native')renderSurface();},openView:view=>setView(view)});
@@ -108,8 +105,7 @@ function setView(view, nativePage) {
 }
 async function navigate(page, subPage) {
   if(!membership.requireLogin())return;
-  if(page==='output-management'){setView('assets');return;}
-  if(!['zealman-h3canvas','basic-tutorial','api-docs'].includes(page)){setView(page==='quick-generate'?'video-create':'member-jobs');return;}
+  if(!nativePages.has(page))throw Error("此工具已从工作台下架");
   state.requested=page;
   setView("native",page);
   await waitFor(()=>window.__LIANCHENG_NAV_READY__);
@@ -162,13 +158,12 @@ function projectCard(p) {
   return `<button class="st-project-card" data-open-project="${escapeHTML(p.id)}"><span class="st-project-thumb">${icon("canvas")}</span><span class="st-project-meta"><strong>${escapeHTML(p.title || "未命名项目")}</strong><span>${dateLabel(p.updatedAt)} <i>·</i> ${count} 个节点</span></span><span class="st-card-arrow">${icon("arrow")}</span></button>`;
 }
 const features=[
-  {tool:"h3",cover:"scene",title:"一个角色，无限种故事",desc:"多图参考 · H3 镜头创作",badge:"视频创作"},
+  {tool:"video",cover:"scene",title:"一个角色，无限种故事",desc:"多图参考 · H3 镜头创作",badge:"视频创作"},
   {tool:"storyboard",cover:"story",title:"让每一格，都有叙事",desc:"角色设定 · 多角度分镜",badge:"角色与分镜"},
-  {tool:"voice",cover:"voice",title:"给角色，一个声音",desc:"人声参考 · 对白合成",badge:"声音创作"},
-  {tool:"upscale",cover:"detail",title:"细节，值得再多一点",desc:"图像放大 · 画面精修",badge:"画面后期"},
+  {tool:"image",cover:"detail",title:"为故事准备图片素材",desc:"独立生图 · 统一画面风格",badge:"视觉资产"},
 ];
 function header() {
-  return `<header class="st-topbar"><span class="st-top-badge">${icon("sparkle")} 让创作回到想象本身</span><div class="st-top-actions"><button class="ws-button" data-view="lab">短剧工厂</button><button class="ws-button" data-flow="production-run">一键制作</button><button class="st-search-trigger" data-action="search" aria-label="搜索项目和工具">${icon("search")}<span>搜索</span><kbd>⌘ K</kbd></button><button class="st-connection" data-action="refresh-status"><i class="${state.connected===true?"online":state.connected===false?"offline":""}"></i><span>${state.connected===true?"推理服务已连接":state.connected===false?"服务未连接":"正在连接服务"}</span></button><button class="st-avatar" data-action="account" aria-label="工作台信息">Lich</button></div></header>`;
+  return `<header class="st-topbar"><span class="st-top-badge">${icon("sparkle")} 让创作回到想象本身</span><div class="st-top-actions"><button class="ws-button" data-view="lab">短剧工厂</button><button class="ws-button" data-flow="production-run">一键制作</button><button class="st-search-trigger" data-action="search" aria-label="搜索项目和工具">${icon("search")}<span>搜索</span><kbd>⌘ K</kbd></button><button class="st-connection" data-action="service-status"><i class="${state.connected===true?"online":state.connected===false?"offline":""}"></i><span>${state.connected===true?"推理服务已连接":state.connected===false?"服务未连接":"正在连接服务"}</span></button><button class="st-avatar" data-action="account" aria-label="工作台信息">Lich</button></div></header>`;
 }
 function journey(){const steps=[['novels','小说'],['scripts','剧本'],['visual-style','风格'],['asset-plan','资产图'],['storyboard','分镜'],['video-render','视频'],['export','导出']];return `<nav class="pd-flow" aria-label="完整制作流程">${steps.map(([view,label],i)=>`<button data-flow="${view}" class="${state.view===view?'active':''}"><small>0${i+1}</small>${label}</button>`).join('')}</nav>`;}
 const assetAreas = new Set(['asset-plan','assets','images','visual-style','lab']);
@@ -224,7 +219,7 @@ function renderSurface() {
     <section class="st-tools" aria-label="创作工具">${tools.map(t=>`<button class="st-tool" data-tool="${t.id}" title="${escapeHTML(t.hint)}"><span class="st-tool-icon">${icon(t.symbol)}</span><strong>${t.label}</strong></button>`).join("")}</section>`}
     <section class="st-project-section"><div class="st-section-heading"><h2>${projects?"全部项目":"最近项目"}<span class="st-count">${state.projects.length}</span></h2>${projects?'':`<button class="st-text-button" data-view="projects">查看全部 ${icon("chevron")}</button>`}</div><div class="st-project-grid">${cards}<button class="st-project-card st-new-project" data-action="new-project"><span class="st-project-thumb">${icon("plus")}</span><span class="st-project-meta"><strong>${state.projects.length?"开启新的故事":"创建你的第一个项目"}</strong><span>在画布里组织角色、场景和镜头</span></span></button></div></section>
     ${projects?"":`<section class="st-feature-section"><div class="st-section-heading"><h2>为你的下一部作品</h2><span class="st-section-note">创作能力，触手可及</span></div><div class="st-feature-grid">${features.map(f=>`<button class="st-feature-card" data-tool="${f.tool}"><span class="st-cover st-cover-${f.cover}"><svg viewBox="0 0 400 225" aria-hidden="true"><use href="/studio-covers.svg#${f.cover}"></use></svg><span class="st-cover-label">LichTV</span><span class="st-cover-arrow">${icon("arrow")}</span></span><span class="st-feature-title">${f.title}<span>${f.badge}</span></span><span class="st-feature-desc">${f.desc}</span></button>`).join("")}</div></section>
-    <section class="st-process"><div><span class="st-eyebrow">CREATE YOUR WAY</span><h2>把想法，留在作品里。</h2></div><button data-tool="character"><span>01</span><strong>建立角色</strong><small>角色与场景参考</small>${icon("arrow")}</button><button data-action="canvas"><span>02</span><strong>编排镜头</strong><small>画布与分镜创作</small>${icon("arrow")}</button><button data-page="task-list-management"><span>03</span><strong>查看成片</strong><small>任务进度与产出</small>${icon("arrow")}</button></section>`}
+    <section class="st-process"><div><span class="st-eyebrow">CREATE YOUR WAY</span><h2>把想法，留在作品里。</h2></div><button data-tool="character"><span>01</span><strong>建立角色</strong><small>角色与场景参考</small>${icon("arrow")}</button><button data-action="canvas"><span>02</span><strong>编排镜头</strong><small>画布与分镜创作</small>${icon("arrow")}</button><button data-view="member-jobs"><span>03</span><strong>查看成片</strong><small>任务进度与产出</small>${icon("arrow")}</button></section>`}
     <footer class="st-home-footer"><span>LichTV · 创作工作台</span><button class="st-text-button" data-page="basic-tutorial">使用指南 ${icon("arrow")}</button></footer></div>`;
   membership.renderAccount();
 }
@@ -235,7 +230,7 @@ async function loadProjects() {
     const list=d.files?.canvas?.projects;
     state.projects=Array.isArray(list)?[...list].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)):[];
     if(state.view!=="native")renderSurface();
-  } catch(error) {toast("项目列表暂时未能加载，点击服务状态可重试");}
+  } catch(error) {toast("项目列表暂时无法加载，请重新打开项目页");}
 }
 async function loadStatus() {
   try { const d=await getJSON("/api/comfy/status");state.connected=Boolean(d.running); }
@@ -258,16 +253,34 @@ function search() {
   };
 }
 async function launchTool(id) {
-  if(!membership.requireLogin())return;
-  if(['h3','ltx','wan','video'].includes(id)){setView('video-create');return;}
-  if(id==='storyboard'){await production.open('storyboard',workspace.currentScriptId());return;}
-  if(['image','character','upscale'].includes(id)){setView('images');return;}
-  toast('声音等高级工作流正在适配账号隔离与积分入口');
+  const tool = tools.find(item => item.id === id);
+  if (!tool) throw Error("此工具已从工作台下架");
+  if (!membership.requireLogin()) return;
+  if (tool.view === "storyboard") {
+    await production.open(tool.view, workspace.currentScriptId());
+    return;
+  }
+  setView(tool.view);
 }
-async function settings() {
-  await navigate("system-management");
-  await waitFor(()=>[...document.querySelectorAll("#root .app-sidebar button")].some(b=>b.textContent.trim()==="系统设置"));
-  [...document.querySelectorAll("#root .app-sidebar button")].find(b=>b.textContent.trim()==="系统设置").click();
+async function showServiceStatus() {
+  if (!membership.requireLogin()) return;
+  const dialog = modal("服务状态", '<p class="ws-helper" role="status">正在读取 GPU 队列状态…</p><footer><button type="button" class="ws-button" data-refresh-service>刷新状态</button></footer>');
+  const details = dialog.querySelector('[role="status"]');
+  const refresh = dialog.querySelector("[data-refresh-service]");
+  async function update() {
+    refresh.disabled = true;
+    try {
+      const status = await getJSON("/studio-api/scheduler/status");
+      const count = value => Number(value).toLocaleString("zh-CN");
+      details.textContent = `在线 GPU 节点 ${count(status.healthy_nodes)} 个 · 空闲槽位 ${count(status.free_slots)} 个 · 排队 ${count(status.queued)} 个`;
+    } catch {
+      details.textContent = "暂时无法读取 GPU 队列状态，请重试。";
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  refresh.onclick = update;
+  await update();
 }
 async function handle(e) {
   const button=e.target.closest("[data-action],[data-tool],[data-page],[data-view],[data-open-project],[data-flow]");
@@ -288,10 +301,9 @@ async function handle(e) {
       case "announcement-close":document.body.classList.remove('studio-banner-on');$("#st-announcement").hidden=true;sessionStorage.setItem('lichtv-banner-hidden','1');break;
       case "canvas":await navigate("zealman-h3canvas");break;
       case "search":search();break;
-      case "refresh-status":await loadStatus();await loadProjects();break;
+      case "service-status":await showServiceStatus();break;
       case "menu":document.body.classList.toggle("studio-menu-open");$("#studio-mobile-menu").setAttribute("aria-expanded",String(document.body.classList.contains("studio-menu-open")));break;
       case "close-menu":document.body.classList.remove("studio-menu-open");$("#studio-mobile-menu").setAttribute("aria-expanded","false");break;
-      case "settings":await settings();break;
       case "account":if(membership.state.user)setView('wallet');else membership.auth();break;
     }
   } catch(error){toast(error.message);}
@@ -304,9 +316,9 @@ async function start() {
   <nav><input id="st-nav-search" type="search" placeholder="查找功能…" aria-label="搜索导航">
   ${nav('首页','home','data-view="home"')}${nav('项目','folder','data-view="projects"')}${nav('批量画布','canvas','data-action="canvas" data-page-nav="zealman-h3canvas"')}${nav('短剧工厂','layers','data-view="lab"')}${nav('视觉资产库','image','data-flow="asset-plan"')}
   <details class="st-nav-more"><summary>制作流程</summary>${nav('上传小说','book','data-view="novels"')}${nav('剧本创作','script','data-view="scripts"')}${nav('一键制作','layers','data-flow="production-run"')}${nav('分镜','grid','data-flow="storyboard"')}${nav('视频制作','film','data-flow="video-render"')}${nav('导出剪映','film','data-view="export"')}</details>
-  <details class="st-nav-more"><summary>更多工具</summary>${nav('任务列表','clock','data-view="member-jobs"')}${nav('视频生成','video','data-tool="video"')}${nav('API 接入','layers','data-view="developer"')}${nav('API 工作流','layers','data-page="workflow-to-api"')}${nav('使用指南','help','data-page="basic-tutorial"')}${nav('媒体对比','image','data-page="media-compare"')}${nav('常用工具','grid','data-page="common-tools"')}${nav('服务状态','sparkle','data-page="system-management"')}${nav('系统设置','settings','data-action="settings"')}</details>
+  <details class="st-nav-more"><summary>更多工具</summary>${nav('任务列表','clock','data-view="member-jobs"')}${nav('视频生成','video','data-view="video-create"')}${nav('API 接入','layers','data-view="developer"')}${nav('使用指南','help','data-page="basic-tutorial"')}</details>
   <details class="st-nav-more"><summary>账号</summary>${nav('我的积分','sparkle','data-view="wallet"')}${nav('软件管理','settings','data-view="software-admin" data-software-admin hidden')}${nav('用户管理','person','data-view="members-admin" data-members-admin hidden')}</details></nav>
-  <footer><button id="st-sidebar-status" class="st-sidebar-status" data-action="refresh-status"><i></i>正在连接计算服务</button><button class="st-release-button" data-view="releases">LichTV v${escapeHTML(document.querySelector('meta[name="product-version"]')?.content||'1.0.0')} · 更新记录 →</button></footer>`;
+  <footer><button id="st-sidebar-status" class="st-sidebar-status" aria-label="服务状态" data-action="service-status"><i></i>正在连接计算服务</button><button class="st-release-button" data-view="releases">LichTV v${escapeHTML(document.querySelector('meta[name="product-version"]')?.content||'1.0.0')} · 更新记录 →</button></footer>`;
   sidebar.querySelector('#st-nav-search').addEventListener('input',event=>{
     const query=event.target.value.trim().toLowerCase();
     sidebar.querySelectorAll('nav .st-nav-button').forEach(button=>button.classList.toggle('st-nav-filtered',!button.textContent.toLowerCase().includes(query)));
@@ -339,7 +351,7 @@ async function start() {
     const page=e.detail.page,previous=state.lastPage;state.lastPage=page;
     if(state.view==="native"&&previous==="zealman-h3canvas"&&page!=="zealman-h3canvas"&&state.requested!==page){setView("home");loadProjects();return;}
     if(state.requested===page)state.requested=null;
-    if(state.view==="native")document.querySelectorAll(".st-nav-button").forEach(el=>el.classList.toggle("is-active",el.dataset.page===page||el.dataset.pageNav===page||tools.some(t=>t.id===el.dataset.tool&&t.page===page&&t.subPage===e.detail.subPage)));
+    if(state.view==="native")document.querySelectorAll(".st-nav-button").forEach(el=>el.classList.toggle("is-active",el.dataset.page===page||el.dataset.pageNav===page));
   });
   window.addEventListener('lichtv:toast',event=>toast(event.detail));
   window.addEventListener('lichtv:export-project',event=>{workspace.exportProject(event.detail.projectId).catch(error=>toast(error.message));});
