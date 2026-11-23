@@ -72,7 +72,7 @@ class Library:
         categories = {'cinematic': '写实', 'period': '国风', 'documentary': '写实', 'retro': '写实', 'commercial': '写实',
                       'anime': '动画', 'toon3d': '动画', 'watercolor': '动画', 'stopmotion': '动画', 'ink': '国风', 'xuanhuan': '国风', 'noir': '写实', 'scifi': '科幻'}
         items = [{**s, 'category': categories[s['id']], 'owned': False,
-                  'preview_url': 'style-previews/' + s['id'] + '.svg?v=1.1.0'} for s in STYLES]
+                  'preview_url': 'style-previews/' + s['id'] + '.webp?v=1.4.0'} for s in STYLES]
         for style in self.preferences(user_id)['styles']:
             preview = '/studio-api/canvas/assets/' + style['preview_asset_id'] + '/content' if style.get('preview_asset_id') else 'style-previews/custom.svg?v=1.1.0'
             items.append({**style, 'category': '我的', 'owned': True, 'preview_url': preview})

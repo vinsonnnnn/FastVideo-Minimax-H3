@@ -116,7 +116,7 @@ def patch_bundle(source, name):
         marker = 'return c?n.jsx(jd,{project:c'
         if source.count(marker) != 1:
             raise ValueError("Canvas project controller changed; review the adapter")
-        project_bridge = '''e.useEffect(()=>{const handler=async event=>{const action=event.detail||{};const reply=data=>window.dispatchEvent(new CustomEvent("liancheng:canvas-result",{detail:{requestId:action.requestId,...data}}));try{if(action.action==="create"){const project=xs(String(action.title||"未命名项目").slice(0,40));pi(project.id);d({activeId:project.id,projects:[project,...o.projects]});s(project.id);reply({id:project.id})}else if(action.action==="open"){let store=o;const id=action.id||o.activeId||o.projects[0]?.id;const files=await nn();if(files?.canvas&&Array.isArray(files.canvas.projects))store=files.canvas;const selected=store.projects.find(project=>project.id===id);if(selected)selected.__lcRenderRevision=(o.projects.find(project=>project.id===id)?.__lcRenderRevision||0)+1;if(!store.projects.some(project=>project.id===id))throw new Error("没有找到该项目，请刷新项目列表");d({...store,activeId:id});s(id);reply({id})}}catch(error){reply({error:error.message||"项目操作失败"})}};window.__LIANCHENG_CANVAS_READY__=true;window.addEventListener("liancheng:canvas-project",handler);return()=>{window.__LIANCHENG_CANVAS_READY__=false;window.removeEventListener("liancheng:canvas-project",handler)}},[o]);'''
+        project_bridge = '''e.useEffect(()=>{const handler=async event=>{const action=event.detail||{};const reply=data=>window.dispatchEvent(new CustomEvent("liancheng:canvas-result",{detail:{requestId:action.requestId,...data}}));try{if(action.action==="create"){const project=xs(String(action.title||"未命名项目").slice(0,40));pi(project.id);d({activeId:project.id,projects:[project,...o.projects]});s(project.id);reply({id:project.id})}else if(action.action==="open"){if(!window.lichtvCanvasDraft?.blocked())await window.lichtvCanvasDraft?.flush();let store=o;const id=action.id||o.activeId||o.projects[0]?.id;const files=await nn();if(files?.canvas&&Array.isArray(files.canvas.projects))store=files.canvas;const selected=store.projects.find(project=>project.id===id);if(selected)selected.__lcRenderRevision=(o.projects.find(project=>project.id===id)?.__lcRenderRevision||0)+1;if(!store.projects.some(project=>project.id===id))throw new Error("没有找到该项目，请刷新项目列表");d({...store,activeId:id});s(id);reply({id})}}catch(error){reply({error:error.message||"项目操作失败"})}};window.__LIANCHENG_CANVAS_READY__=true;window.addEventListener("liancheng:canvas-project",handler);return()=>{window.__LIANCHENG_CANVAS_READY__=false;window.removeEventListener("liancheng:canvas-project",handler)}},[o]);'''
         source = source.replace(marker, project_bridge + marker)
         source = source.replace('n.jsx(jd,{project:c', 'n.jsx(jd,{key:c.id+":"+(c.__lcRenderRevision||0),project:c')
     replacements = {
@@ -177,12 +177,12 @@ def version_assets(output):
     metadata=product_metadata()
     digest = hashlib.sha256(Path(__file__).read_bytes())
     digest.update(json.dumps({k:v for k,v in metadata.items() if k!='built_at'},sort_keys=True).encode())
-    for path in sorted((output/'style-previews').glob('*.svg')):digest.update(path.name.encode());digest.update(path.read_bytes())
+    for path in sorted((output/'style-previews').iterdir()):digest.update(path.name.encode());digest.update(path.read_bytes())
     for path in files:
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     for name in ("studio.css", "studio-home.js", "studio-home.css", "studio-covers.svg",
-                 "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js", "studio-visual-assets.js", "studio-visual-assets.css", "studio-frame-picker.js"):
+                 "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js", "studio-visual-assets.js", "studio-visual-assets.css", "studio-frame-picker.js", "studio-canvas-draft.js"):
         digest.update((output / name).read_bytes())
     version = digest.hexdigest()[:12]
     mapping = {path.name: "lc-" + version + "-" + path.name for path in files}
@@ -203,7 +203,7 @@ def version_assets(output):
     checkout_js.write_text(checkout_js.read_text().replace("/studio-checkout.js'", "/studio-checkout.js?v=" + version + "'"))
     for path in output.glob('studio-*.js'):
         text=path.read_text()
-        for name in ['studio-lab.js','studio-style-picker.js','studio-releases.js','studio-visual-assets.js','studio-frame-picker.js']:
+        for name in ['studio-lab.js','studio-style-picker.js','studio-releases.js','studio-visual-assets.js','studio-frame-picker.js','studio-canvas-draft.js']:
             text=text.replace('/'+name+"'",'/'+name+'?v='+version+"'")
         path.write_text(text)
     index = output / "index.html"
@@ -250,7 +250,7 @@ def main():
     resources = Path(__file__).parent / "panel_branding"
     shutil.copy2(resources / "brand.svg", args.output / "brand.svg")
     shutil.copy2(resources / "studio.css", args.output / "studio.css")
-    for name in ("studio-home.js", "studio-home.css", "studio-covers.svg", "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js", "studio-visual-assets.js", "studio-visual-assets.css", "studio-frame-picker.js"):
+    for name in ("studio-home.js", "studio-home.css", "studio-covers.svg", "studio-workspace.js", "studio-workspace.css", "studio-members.js", "studio-members.css", "studio-checkout.js", "studio-assets.js", "studio-assets.css", "studio-production.js", "studio-production.css", "studio-director.js", "studio-library.css", "studio-lab.js", "studio-style-picker.js", "studio-releases.js", "studio-visual-assets.js", "studio-visual-assets.css", "studio-frame-picker.js", "studio-canvas-draft.js"):
         shutil.copy2(resources / name, args.output / name)
     shutil.copytree(resources / "style-previews", args.output / "style-previews")
     (args.output / "html").mkdir(exist_ok=True)

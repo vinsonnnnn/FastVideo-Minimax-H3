@@ -1,3 +1,4 @@
+import {installCanvasDraft} from '/studio-canvas-draft.js';
 import {installFramePicker} from '/studio-frame-picker.js';
 import {createLab} from '/studio-lab.js';
 import {createReleasePanel} from '/studio-releases.js';
@@ -52,6 +53,7 @@ const tools = [
   tool("upscale", "画质增强", "sparkle", "quick-generate", "m02-seedvr2-upscale", "为图像补充更多细节"),
 ];
 const state = {view:"home", projects:[], connected:null, count:0, requested:null, lastPage:null};
+installCanvasDraft({modal,toast});
 const framePicker=installFramePicker({modal,toast});
 const workspaceViews = new Set(['novels','scripts','images','export']);
 const workspace = createStudioWorkspace({icon,toast,modal,navigate,
@@ -89,10 +91,11 @@ function setView(view, nativePage) {
   document.body.classList.remove("studio-menu-open");
   $("#studio-surface").hidden=view==="native";
   $("#studio-mobile-menu").setAttribute("aria-expanded","false");
-  document.querySelectorAll(".st-nav-button").forEach(el=>el.classList.toggle("is-active",el.dataset.view===view || (view==="native"&&el.dataset.page===nativePage)));
+  document.querySelectorAll(".st-nav-button").forEach(el=>el.classList.toggle("is-active",el.dataset.view===view || el.dataset.flow===view || (view==="native"&&el.dataset.page===nativePage)));
   if (view!=="native") { renderSurface(); $("#studio-surface").scrollTop=0; }
   lab.state.active=view==='lab';if(view==='lab')lab.enter().catch(error=>toast(error.message));
   releasePanel.state.active=view==='releases';if(view==='releases')releasePanel.enter();
+  if(view==='developer'&&membership.requireLogin())loadDeveloper().catch(error=>toast(error.message,true));
   directorPanel.state.active=directorViews.has(view);
   if(directorViews.has(view))directorPanel.enter(view,production.projectId()).catch(error=>toast(error.message));
   production.state.active=productionViews.has(view);
@@ -106,7 +109,7 @@ function setView(view, nativePage) {
 async function navigate(page, subPage) {
   if(!membership.requireLogin())return;
   if(page==='output-management'){setView('assets');return;}
-  if(!['zealman-h3canvas','basic-tutorial'].includes(page)){setView(page==='quick-generate'?'video-create':'member-jobs');return;}
+  if(!['zealman-h3canvas','basic-tutorial','api-docs'].includes(page)){setView(page==='quick-generate'?'video-create':'member-jobs');return;}
   state.requested=page;
   setView("native",page);
   await waitFor(()=>window.__LIANCHENG_NAV_READY__);
@@ -161,15 +164,49 @@ function header() {
   return `<header class="st-topbar"><span class="st-top-badge">${icon("sparkle")} 让创作回到想象本身</span><div class="st-top-actions"><button class="ws-button" data-view="lab">短剧工厂</button><button class="ws-button" data-flow="production-run">一键制作</button><button class="st-search-trigger" data-action="search" aria-label="搜索项目和工具">${icon("search")}<span>搜索</span><kbd>⌘ K</kbd></button><button class="st-connection" data-action="refresh-status"><i class="${state.connected===true?"online":state.connected===false?"offline":""}"></i><span>${state.connected===true?"推理服务已连接":state.connected===false?"服务未连接":"正在连接服务"}</span></button><button class="st-avatar" data-action="account" aria-label="工作台信息">Lich</button></div></header>`;
 }
 function journey(){const steps=[['novels','小说'],['scripts','剧本'],['visual-style','风格'],['asset-plan','资产图'],['storyboard','分镜'],['video-render','视频'],['export','导出']];return `<nav class="pd-flow" aria-label="完整制作流程">${steps.map(([view,label],i)=>`<button data-flow="${view}" class="${state.view===view?'active':''}"><small>0${i+1}</small>${label}</button>`).join('')}</nav>`;}
+const assetAreas = new Set(['asset-plan','assets','images','visual-style','lab']);
+function assetTabs() {
+  if(!assetAreas.has(state.view))return '';
+  return `<nav class="st-asset-tabs" aria-label="资产库子栏目">${[['asset-plan','人物 / 场景 / 物件','flow'],['assets','图片素材','view'],['images','独立生图','view'],['visual-style','风格','flow'],['lab','案例模板','view']].map(([id,label,kind])=>`<button class="ws-button ${state.view===id?'ws-primary':''}" data-${kind}="${id}">${label}</button>`).join('')}</nav>`;
+}
+async function developerRequest(path, body, method='POST') {
+  const response=await fetch('/studio-api/developer/'+path,body===undefined?{cache:'no-store'}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json();if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'操作失败');return data;
+}
+async function loadDeveloper(){
+  state.apiApplications=(await developerRequest('applications')).items;
+  state.apiReview=['admin','software_admin'].includes(membership.state.user?.role)?(await developerRequest('review')).items:[];
+  if(state.view==='developer')renderSurface();
+}
+function developerView(){
+  const status={pending:'待审核',approved:'已通过',rejected:'未通过'};
+  return `<section class="ws-panel st-developer"><h1>API 接入</h1><p>提交用途与项目后，可在这里查看审核结果和拟开通额度。</p><div class="pd-actions"><button class="ws-button ws-primary" data-action="api-apply" ${state.apiApplications?.some(x=>x.status==='pending')?'disabled':''}>申请 API Key</button><button class="ws-button" data-action="api-refresh">刷新申请</button><button class="ws-button" data-page="api-docs">接口文档</button></div><h2>快速开始</h2><p>先检查网关版本。登录后可查询可用的图像、视频工作流，再参照接口文档确认提交参数。申请时请填写调用场景，实际日额度在开通时确认。</p><pre>GET /lichtv/studio-api/version
+GET /lichtv/studio-api/accounts/workflows</pre><h2>我的申请</h2>${(state.apiApplications||[]).map(x=>`<article><b>${status[x.status]}</b> · ${escapeHTML(x.purpose)}${x.quota?' · '+x.quota+' 请求/日（拟开通）':''}${x.review_note?`<p>${escapeHTML(x.review_note)}</p>`:''}</article>`).join('')||'<p>暂无申请</p>'}${state.apiReview?.length?`<h2>待审核</h2>${state.apiReview.map(x=>`<article>${escapeHTML(x.username)} · ${escapeHTML(x.purpose)} <button class="ws-button" data-action="api-review" data-application="${x.id}">审核</button></article>`).join('')}`:''}</section>`;
+}
+async function applyAPI(){
+  if(!membership.requireLogin())return;
+  await loadProjects();
+  modal('申请 API Key',`<label class="ws-label">账号<input value="${escapeHTML(membership.state.user.username)}" readonly></label><label class="ws-label">关联项目<select name="project_id"><option value="">暂不关联</option>${state.projects.map(p=>`<option value="${escapeHTML(p.id)}" ${p.id===production.projectId()?'selected':''}>${escapeHTML(p.title)}</option>`).join('')}</select></label><label class="ws-label">用途<textarea name="purpose" required maxlength="1000" rows="5"></textarea></label><footer><button type="submit" class="ws-button ws-primary">提交申请</button></footer>`,async form=>{
+    await developerRequest('applications',{project_id:form.elements.project_id.value||null,purpose:form.elements.purpose.value});
+    await loadDeveloper();toast('已提交审核');
+  });
+}
+function reviewAPI(id){
+  modal('审核 API 接入',`<label class="ws-label">结论<select name="decision"><option value="yes">通过</option><option value="no">拒绝</option></select></label><label class="ws-label">拟开通日额度<input name="quota" type="number" min="1" max="100000"></label><label class="ws-label">审核说明<textarea name="note" maxlength="500"></textarea></label><footer><button type="submit" class="ws-button ws-primary">保存结论</button></footer>`,async form=>{
+    await developerRequest('review/'+id,{approved:form.elements.decision.value==='yes',quota:Number(form.elements.quota.value)||null,note:form.elements.note.value},'PUT');
+    await loadDeveloper();
+  });
+}
 function renderSurface() {
-  if(state.view==='lab'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${lab.render()}</div>`;membership.renderAccount();return;}
+  if(state.view==='developer'){ $('#studio-surface').innerHTML=`<div class="st-container">${header()}${developerView()}</div>`;membership.renderAccount();return; }
+  if(state.view==='lab'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${lab.render()}</div>`;membership.renderAccount();return;}
   if(state.view==='releases'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${releasePanel.render()}</div>`;membership.renderAccount();return;}
-  if(directorViews.has(state.view)){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${journey()}${directorPanel.render(state.view)}</div>`;membership.renderAccount();return;}
-  if(productionViews.has(state.view)){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${journey()}${production.render(state.view)}</div>`;membership.renderAccount();return;}
-  if(state.view==='assets'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${journey()}${assets.render()}</div>`;membership.renderAccount();return;}
+  if(directorViews.has(state.view)){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${directorPanel.render(state.view)}</div>`;membership.renderAccount();return;}
+  if(productionViews.has(state.view)){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${production.render(state.view)}</div>`;membership.renderAccount();return;}
+  if(state.view==='assets'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${assets.render()}</div>`;membership.renderAccount();return;}
   if(memberViews.has(state.view)) {$("#studio-surface").innerHTML=`<div class="st-container">${header()}${membership.render(state.view)}</div>`;membership.renderAccount();return;}
   if (workspaceViews.has(state.view)) {
-    $("#studio-surface").innerHTML=`<div class="st-container">${header()}${journey()}${workspace.render(state.view)}</div>`;
+    $("#studio-surface").innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${workspace.render(state.view)}</div>`;
     membership.renderAccount();return;
   }
   const projects=state.view==="projects";
@@ -229,12 +266,16 @@ async function handle(e) {
   const button=e.target.closest("[data-action],[data-tool],[data-page],[data-view],[data-open-project],[data-flow]");
   if(!button || (!button.closest("#studio-sidebar,#studio-surface,#studio-mobile-menu,#studio-scrim,#st-announcement")))return;
   try {
+    if(state.view==="native" && button.closest("#studio-sidebar") && !window.lichtvCanvasDraft.leaving())return;
     if(button.dataset.flow){const view=button.dataset.flow;if(view==='scripts'&&state.view==='novels'&&workspace.currentNovelId())return await workspace.continueNovel();if(view==='scripts'&&production.projectId()){const p=production.state.projects.find(p=>p.id===production.projectId())||directorPanel.state.projects.find(p=>p.id===production.projectId());if(p?.script_id)return await workspace.openScript(p.script_id);}if(!membership.requireLogin())return;if(directorViews.has(view)){if(view==='production-run')directorPanel.state.preferNovel=state.view==='novels'?workspace.currentNovelId():null;if(view==='visual-style'&&state.view==='scripts'&&workspace.currentScriptId()){await workspace.saveScript();const response=await fetch('/studio-api/canvas/import-script',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script_id:workspace.currentScriptId()})});production.state.projectId=(await response.json()).project.id;}setView(view);return;}if(productionViews.has(view)){const scriptId=state.view==='scripts'?workspace.currentScriptId():undefined;if(scriptId)await workspace.saveScript();return await production.open(view,scriptId);}if(view==='export'&&production.projectId())return await workspace.exportProject(production.projectId());setView(view);return;}
     if(button.dataset.openProject)return await canvas("open",{id:button.dataset.openProject});
     if(button.dataset.tool)return await launchTool(button.dataset.tool);
     if(button.dataset.page)return await navigate(button.dataset.page);
     if(button.dataset.view){setView(button.dataset.view);if(membership.state.user)await loadProjects();return;}
     switch(button.dataset.action){
+      case "api-apply":await applyAPI();break;
+      case "api-refresh":if(membership.requireLogin())await loadDeveloper();break;
+      case "api-review":reviewAPI(button.dataset.application);break;
       case "new-project":createProject();break;
       case "announcement-start":setView('novels');break;
       case "announcement-close":document.body.classList.remove('studio-banner-on');$("#st-announcement").hidden=true;sessionStorage.setItem('lichtv-banner-hidden','1');break;
@@ -243,7 +284,6 @@ async function handle(e) {
       case "refresh-status":await loadStatus();await loadProjects();break;
       case "menu":document.body.classList.toggle("studio-menu-open");$("#studio-mobile-menu").setAttribute("aria-expanded",String(document.body.classList.contains("studio-menu-open")));break;
       case "close-menu":document.body.classList.remove("studio-menu-open");$("#studio-mobile-menu").setAttribute("aria-expanded","false");break;
-      case "tools":$("#st-advanced").hidden=!$("#st-advanced").hidden;button.setAttribute("aria-expanded",String(!$("#st-advanced").hidden));break;
       case "settings":await settings();break;
       case "account":if(membership.state.user)setView('wallet');else membership.auth();break;
     }
@@ -253,7 +293,21 @@ async function start() {
   document.documentElement.classList.add("liancheng-creator");
   const sidebar=document.createElement("aside");sidebar.id="studio-sidebar";sidebar.setAttribute("aria-label","工作台导航");
   const nav=(label,symbol,attrs)=>`<button class="st-nav-button" ${attrs}>${icon(symbol)}<span>${label}</span></button>`;
-  sidebar.innerHTML=`<button class="st-brand" data-view="home" aria-label="LichTV 首页"><span class="st-brand-mark">Lich</span><strong>LichTV<span>AI STUDIO</span></strong></button><nav>${nav("我的积分","sparkle",'data-view="wallet"')}${nav("软件管理","settings",'data-view="software-admin" data-software-admin hidden')}${nav("用户管理","person",'data-view="members-admin" data-members-admin')}${nav("首页","home",'data-view="home"')}${nav("项目","folder",'data-view="projects"')}<p class="st-nav-label">创作空间</p>${nav("批量画布","canvas",'data-action="canvas" data-page-nav="zealman-h3canvas"')}${nav("视觉资产库","image",'data-flow="asset-plan"')}${nav("短剧工厂","layers",'data-view="lab"')}<p class="st-nav-label">制作流程</p>${nav("上传小说","book",'data-view="novels"')}${nav("剧本创作","script",'data-view="scripts"')}${nav("风格","sparkle",'data-flow="visual-style"')}${nav("一键制作","layers",'data-flow="production-run"')}${nav("分镜","grid",'data-flow="storyboard"')}${nav("视频制作","film",'data-flow="video-render"')}${nav("独立生图","image",'data-view="images"')}${nav("我的图片素材","image",'data-view="assets"')}${nav("视频生成","video",'data-tool="video"')}${nav("声音创作","audio",'data-tool="voice"')}${nav("导出剪映","film",'data-view="export"')}${nav("任务列表","clock",'data-page="task-list-management"')}<p class="st-nav-label">工作台</p><button class="st-nav-button st-nav-disclosure" data-action="tools" aria-expanded="false">${icon("settings")}<span>高级工具</span>${icon("chevron")}</button><div id="st-advanced" hidden>${nav("API 工作流","layers",'data-page="workflow-to-api"')}${nav("接口文档","film",'data-page="api-docs"')}${nav("常用工具","grid",'data-page="common-tools"')}${nav("媒体对比","image",'data-page="media-compare"')}</div>${nav("使用指南","help",'data-page="basic-tutorial"')}${nav("服务状态","sparkle",'data-page="system-management"')}${nav("系统设置","settings",'data-action="settings"')}</nav><footer><span class="st-sidebar-note">每个想法，都值得成为作品。</span><button id="st-sidebar-status" class="st-sidebar-status" data-action="refresh-status"><i></i>正在连接计算服务</button><button class="st-release-button" data-view="releases">LichTV v${escapeHTML(document.querySelector('meta[name="product-version"]')?.content||'1.0.0')} · 更新记录 →</button></footer>`;
+  sidebar.innerHTML=`<button class="st-brand" data-view="home" aria-label="LichTV 首页"><span class="st-brand-mark">Lich</span><strong>LichTV<span>AI STUDIO</span></strong></button>
+  <nav><input id="st-nav-search" type="search" placeholder="查找功能…" aria-label="搜索导航">
+  ${nav('首页','home','data-view="home"')}${nav('项目','folder','data-view="projects"')}${nav('批量画布','canvas','data-action="canvas" data-page-nav="zealman-h3canvas"')}${nav('短剧工厂','layers','data-view="lab"')}${nav('视觉资产库','image','data-flow="asset-plan"')}
+  <details class="st-nav-more"><summary>制作流程</summary>${nav('上传小说','book','data-view="novels"')}${nav('剧本创作','script','data-view="scripts"')}${nav('一键制作','layers','data-flow="production-run"')}${nav('分镜','grid','data-flow="storyboard"')}${nav('视频制作','film','data-flow="video-render"')}${nav('导出剪映','film','data-view="export"')}</details>
+  <details class="st-nav-more"><summary>更多工具</summary>${nav('任务列表','clock','data-view="member-jobs"')}${nav('视频生成','video','data-tool="video"')}${nav('API 接入','layers','data-view="developer"')}${nav('API 工作流','layers','data-page="workflow-to-api"')}${nav('使用指南','help','data-page="basic-tutorial"')}${nav('媒体对比','image','data-page="media-compare"')}${nav('常用工具','grid','data-page="common-tools"')}${nav('服务状态','sparkle','data-page="system-management"')}${nav('系统设置','settings','data-action="settings"')}</details>
+  <details class="st-nav-more"><summary>账号</summary>${nav('我的积分','sparkle','data-view="wallet"')}${nav('软件管理','settings','data-view="software-admin" data-software-admin hidden')}${nav('用户管理','person','data-view="members-admin" data-members-admin hidden')}</details></nav>
+  <footer><button id="st-sidebar-status" class="st-sidebar-status" data-action="refresh-status"><i></i>正在连接计算服务</button><button class="st-release-button" data-view="releases">LichTV v${escapeHTML(document.querySelector('meta[name="product-version"]')?.content||'1.0.0')} · 更新记录 →</button></footer>`;
+  sidebar.querySelector('#st-nav-search').addEventListener('input',event=>{
+    const query=event.target.value.trim().toLowerCase();
+    sidebar.querySelectorAll('nav .st-nav-button').forEach(button=>button.classList.toggle('st-nav-filtered',!button.textContent.toLowerCase().includes(query)));
+    sidebar.querySelectorAll('nav details').forEach(section=>{
+      if(query)section.open=[...section.querySelectorAll('button')].some(button=>!button.hidden&&!button.classList.contains('st-nav-filtered'));
+    });
+  });
+
   const surface=document.createElement("div");surface.id="studio-surface";
   const mobile=document.createElement("button");mobile.id="studio-mobile-menu";mobile.dataset.action="menu";mobile.setAttribute("aria-label","打开导航");mobile.setAttribute("aria-expanded","false");mobile.innerHTML=icon("menu");
   const scrim=document.createElement("button");scrim.id="studio-scrim";scrim.dataset.action="close-menu";scrim.setAttribute("aria-label","关闭导航");
@@ -265,7 +319,16 @@ async function start() {
   }
   document.addEventListener("click",handle);
   document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();search();}if(e.key==="Escape"){document.body.classList.remove("studio-menu-open");$("#studio-mobile-menu").setAttribute("aria-expanded","false");}});
+  document.addEventListener('click',event=>{
+    if(event.target.closest('[data-lichtv-api-apply]'))setView('developer');
+  });
   window.addEventListener("liancheng:page",e=>{
+    if(e.detail.page==='api-docs'){
+      const attach=()=>{const root=document.querySelector('#root');if(root&&!root.querySelector('[data-lichtv-api-apply]')){
+        const button=document.createElement('button');button.type='button';button.className='ws-button ws-primary st-api-entry';button.dataset.lichtvApiApply='';button.textContent='申请 API Key';root.append(button);
+      }};
+      attach();
+    }else document.querySelector('[data-lichtv-api-apply]')?.remove();
     const page=e.detail.page,previous=state.lastPage;state.lastPage=page;
     if(state.view==="native"&&previous==="zealman-h3canvas"&&page!=="zealman-h3canvas"&&state.requested!==page){setView("home");loadProjects();return;}
     if(state.requested===page)state.requested=null;

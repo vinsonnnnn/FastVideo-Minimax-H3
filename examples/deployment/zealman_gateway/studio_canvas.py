@@ -38,6 +38,14 @@ class Canvas:
         with accounts.transaction() as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS canvas_files(user_id TEXT NOT NULL,name TEXT NOT NULL,payload TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,name));
+                CREATE TABLE IF NOT EXISTS api_applications(
+                    id TEXT PRIMARY KEY,user_id TEXT NOT NULL,project_id TEXT,purpose TEXT NOT NULL,
+                    status TEXT NOT NULL,quota INTEGER,review_note TEXT,created_at REAL NOT NULL,updated_at REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS api_applications_owner ON api_applications(user_id,created_at);
+                CREATE TABLE IF NOT EXISTS canvas_versions(
+                    id TEXT PRIMARY KEY,user_id TEXT NOT NULL,payload TEXT NOT NULL,
+                    reason TEXT NOT NULL,created_at REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS canvas_versions_owner ON canvas_versions(user_id,created_at);
                 CREATE TABLE IF NOT EXISTS canvas_assets(
                     id TEXT PRIMARY KEY,user_id TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,
                     uri TEXT NOT NULL,local_file TEXT,input_name TEXT,source_key TEXT NOT NULL,
@@ -56,20 +64,56 @@ class Canvas:
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
         return path
 
-    def files(self, user_id, origin):
+    def files(self, user_id, origin, with_revision=False):
         defaults = {'canvas': {'projects': []}, 'config': {'apiUrl': origin, 'workflowId': REFERENCE_WORKFLOW,
                      'mirrorHosts': [{'id': 'host-self', 'url': origin, 'name': 'LichTV GPU资源池', 'enabled': True}], 'autodlKeys': [], 'autodlToken': ''},
                     'history': [], 'queue': [], 'queueHeld': [], 'active': {},
                     'media': {'images': [None]*9, 'audios': [None]*3, 'videos': [None]},
                     'cast': {'projects': {}}, 'params': {'prompt': ''}, 'theme': 'dark'}
+        revision = '0'
         for row in self.accounts.rows('SELECT * FROM canvas_files WHERE user_id=?', (user_id,)):
             defaults[row['name']] = json.loads(row['payload'])
+            if row['name'] == 'canvas':
+                revision = repr(row['updated_at'])
         # Compute settings from this authenticated site, never browser-supplied
         # mirror addresses or credentials retained from an older account.
         defaults['config'].update(apiUrl=origin, mirrorHosts=[{'id':'host-self','url':origin,'name':'LichTV 5090','enabled':True}], autodlKeys=[],autodlToken='')
-        return defaults
+        return (defaults, revision) if with_revision else defaults
 
-    def put(self, user_id, name, value):
+    def snapshot(self, db, user_id, payload, reason):
+        if not payload or not json.loads(payload).get('projects'):
+            return
+        latest = db.execute('SELECT payload,created_at FROM canvas_versions WHERE user_id=? ORDER BY created_at DESC LIMIT 1', (user_id,)).fetchone()
+        if latest and (latest['payload'] == payload or reason == 'autosave' and time.time() - latest['created_at'] < 60):
+            return
+        db.execute('INSERT INTO canvas_versions VALUES(?,?,?,?,?)', (secrets.token_hex(16), user_id, payload, reason, time.time()))
+        db.execute('DELETE FROM canvas_versions WHERE user_id=? AND id NOT IN (SELECT id FROM canvas_versions WHERE user_id=? ORDER BY created_at DESC LIMIT 8)', (user_id, user_id))
+
+    def restore_copy(self, user_id, project):
+        if not isinstance(project, dict) or not isinstance(project.get('title'), str) or not isinstance(project.get('nodes'), list):
+            raise HTTPException(422, '恢复副本格式不正确')
+        if len(project['nodes']) > 500 or any(not isinstance(n, dict) or not isinstance(n.get('id'), str) for n in project['nodes']):
+            raise HTTPException(422, '镜头格式不正确或超过500个')
+        with self.accounts.transaction() as db:
+            row = db.execute("SELECT payload FROM canvas_files WHERE user_id=? AND name='canvas'", (user_id,)).fetchone()
+            store = json.loads(row['payload']) if row else {'projects': []}
+            if len(store['projects']) >= 200:
+                raise HTTPException(422, '项目已达200个，请整理后恢复')
+            project = {**project, 'id': secrets.token_hex(16), 'title': project['title'][:110]+' · 恢复副本',
+                       'updatedAt': int(time.time()*1000)}
+            for node in project['nodes']:
+                if node.get('status') in ('running','queued','submitting'):
+                    node['status'] = 'idle'
+            store['projects'].insert(0, project)
+            store['activeId'] = project['id']
+            raw = json.dumps(store, ensure_ascii=False)
+            if len(raw.encode()) > 16*1024*1024:
+                raise HTTPException(413, '恢复后项目数据超过16MiB')
+            db.execute("INSERT INTO canvas_files VALUES(?,'canvas',?,?) ON CONFLICT(user_id,name) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
+                       (user_id, raw, time.time()))
+        return project
+
+    def put(self, user_id, name, value, expected_revision=None):
         if name not in CANVAS_KEYS:
             raise HTTPException(404, '画布存储项不存在')
         raw = json.dumps(value, ensure_ascii=False)
@@ -88,7 +132,12 @@ class Canvas:
             raw = json.dumps(value, ensure_ascii=False)
         with self.accounts.transaction() as db:
             if name=='canvas':
-                previous=db.execute("SELECT payload FROM canvas_files WHERE user_id=? AND name='canvas'",(user_id,)).fetchone()
+                previous=db.execute("SELECT payload,updated_at FROM canvas_files WHERE user_id=? AND name='canvas'",(user_id,)).fetchone()
+                revision = repr(previous['updated_at']) if previous else '0'
+                if expected_revision is not None and expected_revision != revision:
+                    raise HTTPException(409, '云端画布已有更新，请将本地草稿恢复为副本')
+                if previous and previous['payload'] != raw:
+                    self.snapshot(db, user_id, previous['payload'], 'autosave')
                 known={p['id']:p for p in json.loads(previous['payload'])['projects']} if previous else {}
                 for project in value['projects']:
                     current=known.get(project['id'],{})
@@ -101,9 +150,10 @@ class Canvas:
                             if 'asset_keys' in node:sync_references(node,current['production_assets'],self,user_id)
                 raw=json.dumps(value,ensure_ascii=False)
                 if len(raw.encode())>16*1024*1024:raise HTTPException(413,'画布数据过大，请拆分项目')
+            stamp = time.time()
             db.execute('INSERT INTO canvas_files VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',
-                       (user_id, name, raw, time.time()))
-        return {'success': True}
+                       (user_id, name, raw, stamp))
+        return {'success': True, 'revision': repr(stamp)} if name == 'canvas' else {'success': True}
 
     def script(self, user_id, script_id):
         path = self.folder(user_id) / 'workspace.json'
@@ -389,6 +439,17 @@ class AssetBind(BaseModel):
     scene_id:str
 
 
+class APIApplication(BaseModel):
+    project_id: str | None = None
+    purpose: str = Field(min_length=1, max_length=1000)
+
+
+class APIApplicationReview(BaseModel):
+    approved: bool
+    quota: int | None = Field(default=None, ge=1, le=100000)
+    note: str = Field(default='', max_length=500)
+
+
 class ImageJobs(BaseModel):
     model_config=ConfigDict(extra='forbid')
     project_id: str
@@ -399,6 +460,86 @@ class ImageJobs(BaseModel):
 
 def install(app,accounts,runtime,user):
     canvas=Canvas(accounts,runtime);runtime.canvas=canvas;app.state.canvas=canvas
+
+    @app.get('/developer/applications')
+    def applications(request: Request):
+        account = user(request)
+        return {'items': accounts.rows('SELECT id,project_id,purpose,status,quota,review_note,created_at FROM api_applications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', (account['id'],))}
+
+    @app.post('/developer/applications')
+    def apply_for_api(body: APIApplication, request: Request):
+        account = user(request)
+        if not body.purpose.strip():
+            raise HTTPException(422, '请填写接口用途')
+        if body.project_id:
+            canvas.project(account['id'], body.project_id)
+        with accounts.transaction() as db:
+            if db.execute("SELECT 1 FROM api_applications WHERE user_id=? AND status='pending'", (account['id'],)).fetchone():
+                raise HTTPException(409, '已有待审核申请')
+            identifier, stamp = secrets.token_hex(16), time.time()
+            db.execute("INSERT INTO api_applications VALUES(?,?,?,?,'pending',NULL,NULL,?,?)",
+                       (identifier, account['id'], body.project_id, body.purpose.strip(), stamp, stamp))
+        return {'id': identifier, 'status': 'pending'}
+
+    @app.get('/developer/review')
+    def api_review_list(request: Request):
+        runtime.operations.authorize(user(request))
+        rows = accounts.rows('SELECT a.id,a.project_id,a.purpose,a.created_at,u.username FROM api_applications a JOIN users u ON u.id=a.user_id WHERE a.status=? ORDER BY a.created_at LIMIT 100', ('pending',))
+        return {'items': rows}
+
+    @app.put('/developer/review/{application_id}')
+    def api_review(application_id: str, body: APIApplicationReview, request: Request):
+        actor = user(request)
+        runtime.operations.authorize(actor)
+        with accounts.transaction() as db:
+            status = 'approved' if body.approved else 'rejected'
+            now = time.time()
+            if not db.execute("UPDATE api_applications SET status=?,quota=?,review_note=?,updated_at=? WHERE id=? AND status='pending'",
+                              (status, body.quota if body.approved else None, body.note.strip(), now, application_id)).rowcount:
+                raise HTTPException(409, '申请已处理或不存在')
+            db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',
+                       (actor['id'], '审核 API 接入申请 '+application_id+' '+status, now))
+        return {'success': True}
+
+    @app.get('/canvas/versions')
+    def versions(request:Request):
+        account = user(request)
+        rows = accounts.rows('SELECT id,reason,created_at,payload FROM canvas_versions WHERE user_id=? ORDER BY created_at DESC LIMIT 8', (account['id'],))
+        for row in rows:
+            row['projects'] = [{'id': p['id'], 'title': p.get('title') or '未命名项目'} for p in json.loads(row.pop('payload'))['projects']]
+        return {'items': rows}
+
+    @app.post('/canvas/checkpoint')
+    def checkpoint(request:Request):
+        account = user(request)
+        with accounts.transaction() as db:
+            row = db.execute("SELECT payload FROM canvas_files WHERE user_id=? AND name='canvas'", (account['id'],)).fetchone()
+            if row:
+                canvas.snapshot(db, account['id'], row['payload'], 'checkpoint')
+        return {'success': True}
+
+    @app.post('/canvas/restore-copy')
+    async def restore_copy(request:Request):
+        account = user(request)
+        raw = await request.body()
+        if len(raw) > 16*1024*1024:
+            raise HTTPException(413, '草稿过大')
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise HTTPException(422, '草稿格式不正确') from None
+        if not isinstance(body, dict):
+            raise HTTPException(422, '草稿格式不正确')
+        if body.get('version_id'):
+            result = accounts.rows('SELECT payload FROM canvas_versions WHERE id=? AND user_id=?', (body['version_id'], account['id']))
+            if not result:
+                raise HTTPException(404, '历史版本不存在')
+            project = next((p for p in json.loads(result[0]['payload'])['projects'] if p['id'] == body.get('project_id')), None)
+            if project is None:
+                raise HTTPException(404, '历史项目不存在')
+        else:
+            project = body.get('project')
+        return {'project': canvas.restore_copy(account['id'], project)}
 
     @app.post('/canvas/import-script')
     def import_script(body:ScriptImport,request:Request):

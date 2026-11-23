@@ -139,7 +139,7 @@ class Director:
         result=self.app.state.story.mutate(account['id'],project['id'],stamp)
         return {'project':result}
 
-    def save_continuity(self,user_id,project_id,node_id,body):
+    def save_continuity(self,user_id,project_id,node_id,body,expected_revision=None):
         def edit(project):
             nodes=project['nodes'];index=next((i for i,n in enumerate(nodes) if n['id']==node_id),None)
             if index is None:raise HTTPException(404,'镜头不存在')
@@ -158,7 +158,7 @@ class Director:
                 refs=nodes[index].get('images',[])
                 if len(refs)>8 and refs[8] and refs[8].get('id')==previous.get('asset_id'):refs[8]=None
             nodes[index]['continuity']=saved
-        return self.app.state.story.mutate(user_id,project_id,edit)
+        return self.app.state.story.mutate(user_id,project_id,edit,expected_revision)
 
     def submission(self,body,user,plan):
         if not body.project_id:return body,None
@@ -257,7 +257,7 @@ class Director:
             with self.accounts.transaction() as db:db.execute('UPDATE canvas_assets SET source_key=? WHERE id=?',(key,asset['id']))
             return self.canvas.asset(user_id,asset['id'])
 
-    def prepare_reference(self,user_id,project_id,node_id):
+    def prepare_reference(self,user_id,project_id,node_id,expected_revision=None):
         project=self.canvas.project(user_id,project_id)
         node=next((n for n in project['nodes'] if n['id']==node_id),None)
         if not node or not node.get('continuity',{}).get('enabled'):raise HTTPException(422,'请先开启镜头参考')
@@ -276,7 +276,7 @@ class Director:
             url=self.canvas.public_asset(asset)['url'];refs[8]={'id':asset['id'],'path':url,'name':asset['name']};target['images']=refs
             target['continuity_frame']={'asset_id':asset['id'],'url':url,'source_job_id':parent['id'] if parent else None,'frame':link['frame'],'timestamp':link.get('timestamp',0)}
             if target.get('api',{}).get('workflowId','').startswith('API-U03'):target['api']['workflowId']=REFERENCE_WORKFLOW
-        return self.app.state.story.mutate(user_id,project_id,record)
+        return self.app.state.story.mutate(user_id,project_id,record,expected_revision)
 
     def ready(self,job):
         payload=json.loads(job['payload']);dep=payload.get('_lichtv_dependency')
@@ -332,13 +332,17 @@ def install(app,accounts,runtime,user):
         return {'project':project}
     @app.put('/production/projects/{project_id}/shots/{node_id}/continuity')
     def continuity(project_id:str,node_id:str,body:ContinuityInput,request:Request):
-        return {'project':director.save_continuity(user(request)['id'],project_id,node_id,body)}
+        revision = request.headers.get('X-LichTV-Canvas-Revision')
+        result = director.save_continuity(user(request)['id'],project_id,node_id,body,revision)
+        return {'project':result[0], 'revision':result[1]} if revision is not None else {'project':result}
     @app.post('/production/projects/{project_id}/shots/{node_id}/prepare-reference')
     def prepare_reference(project_id:str,node_id:str,request:Request):
         account=user(request);project=runtime.canvas.project(account['id'],project_id)
         node=next((n for n in project['nodes'] if n['id']==node_id),None)
         if not node or not node.get('continuity',{}).get('enabled'):raise HTTPException(422,'请先开启此镜头的接续开关')
-        return {'project':director.prepare_reference(account['id'],project_id,node_id)}
+        revision = request.headers.get('X-LichTV-Canvas-Revision')
+        result = director.prepare_reference(account['id'],project_id,node_id,revision)
+        return {'project':result[0], 'revision':result[1]} if revision is not None else {'project':result}
     @app.get('/production/projects/{project_id}/shots/{node_id}/reference-sources')
     def reference_sources(project_id:str,node_id:str,request:Request):
         account=user(request);project=runtime.canvas.project(account['id'],project_id)

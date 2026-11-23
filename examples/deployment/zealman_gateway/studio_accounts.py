@@ -199,6 +199,8 @@ class Accounts:
         result['context']=json.loads(row.get('context_json') or '{}')
         result['node_id']=row.get('node_id')
         result['wait_reason']=row.get('wait_reason')
+        result['progress']=row.get('progress')
+        result['submitted_at']=row.get('submitted_at')
         return result
 
     def finish(self, job_id, success, result=None, error=None):
@@ -630,7 +632,9 @@ def install(app, root, panel, catalog=None, start_worker=True):
     @app.get('/accounts/jobs')
     def jobs(request: Request):
         account = user(request)
-        return {'items': [accounts.job_public(row) for row in accounts.rows('SELECT * FROM jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (account['id'],))],
+        items = [accounts.job_public(row) for row in accounts.rows('SELECT * FROM jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (account['id'],))]
+        runtime.fleet.queue_details(items)
+        return {'items': items, 'user_concurrency': runtime.fleet.user_concurrency,
                 'queue_size': accounts.rows("SELECT count(*) AS n FROM jobs WHERE status IN ('queued','preparing','running','submitting','review')")[0]['n']}
 
     @app.get('/accounts/jobs/{job_id}')
@@ -638,7 +642,9 @@ def install(app, root, panel, catalog=None, start_worker=True):
         rows = accounts.rows('SELECT * FROM jobs WHERE id=? AND user_id=?', (job_id, user(request)['id']))
         if not rows:
             raise HTTPException(404, '任务不存在')
-        return accounts.job_public(rows[0])
+        job = accounts.job_public(rows[0])
+        runtime.fleet.queue_details([job])
+        return job
 
     @app.post('/accounts/jobs/{job_id}/cancel')
     def cancel(job_id: str, request: Request):
@@ -708,7 +714,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
             if request.method=='PUT':
                 raw=await request.body()
                 if len(raw)>16*1024*1024:raise HTTPException(413,'画布数据过大')
-                return app.state.canvas.put(account['id'],key,json.loads(raw))
+                return app.state.canvas.put(account['id'],key,json.loads(raw),request.headers.get('x-lichtv-canvas-revision'))
             return app.state.canvas.files(account['id'],str(request.base_url).rstrip('/')).get(key)
         if request.method=='POST' and path=='/api/comfy/upload/file':
             account=user(request)
@@ -793,7 +799,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
                 return {'pending': False, 'error': job['error'] or '任务已取消'}
             return {'pending': True, 'status': job['status']}
         if path=='/api/h3-canvas':
-            return {'success':True,'files':app.state.canvas.files(account['id'],str(request.base_url).rstrip('/'))}
+            files, revision = app.state.canvas.files(account['id'], str(request.base_url).rstrip('/'), with_revision=True)
+            return {'success':True,'files':files,'canvas_revision':revision}
         if path=='/api/concurrent/input-assets':
             return {'success':True,'assets':app.state.canvas.assets(account['id']) if request.query_params.get('type','image')=='image' else []}
         if path=='/api/comfy/view':

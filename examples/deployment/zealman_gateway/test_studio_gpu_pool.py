@@ -126,7 +126,7 @@ def row(pool, identifier):
 
 
 def test_two_http_gpus_submit_concurrently_with_capacity_one(pool):
-    jobs = [submit(pool), submit(pool)]
+    jobs = [submit(pool), submit(pool, client=pool.two)]
     barrier = threading.Barrier(2)
     pool.first.barrier = pool.second.barrier = barrier
     with concurrent.futures.ThreadPoolExecutor(2) as workers:
@@ -137,7 +137,7 @@ def test_two_http_gpus_submit_concurrently_with_capacity_one(pool):
     third = submit(pool)
     pool.fleet.step('primary'); pool.fleet.step('second')
     assert row(pool, third['id'])['status'] == 'queued'
-    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 30
+    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 20
 
 
 def test_capabilities_health_and_remote_external_load_gate_dispatch(pool):
@@ -170,13 +170,13 @@ def test_missing_installed_workflow_is_not_assumed_from_gpu_type(pool):
 
 def test_ambiguous_post_holds_only_its_node_and_never_replays(pool):
     pool.first.ambiguous = True
-    uncertain, other = submit(pool), submit(pool)
+    uncertain, other = submit(pool), submit(pool, client=pool.two)
     pool.fleet.step('primary')
     assert row(pool, uncertain['id'])['status'] == 'review'
     pool.fleet.step('second'); pool.fleet.step('primary'); pool.fleet.step('second')
     assert row(pool, other['id'])['status'] == 'running'
     assert len(pool.first.jobs) == len(pool.second.jobs) == 1
-    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 20
+    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 10
 
 
 def test_drain_keeps_polling_and_routes_waiting_job_to_other_node(pool):
@@ -211,6 +211,7 @@ def test_reference_uploads_go_to_selected_node_and_cache_is_per_node(pool):
 
 
 def test_same_filename_media_download_and_export_read_the_recorded_gpu(pool):
+    pool.fleet.user_concurrency = 2
     first, second = submit(pool), submit(pool)
     pool.fleet.step('primary'); pool.fleet.step('second')
     pool.first.done = pool.second.done = True
@@ -299,6 +300,7 @@ def test_atomic_capacity_claim_and_single_scheduler_lock(pool):
 
 
 def test_normalized_load_prefers_idle_gpu_over_spare_slot_on_busy_gpu(pool):
+    pool.fleet.user_concurrency = 2
     body = PoolInput(nodes=[NodeInput(**n) for n in pool.fleet.nodes()]); body.nodes[0].max_concurrency = 2
     pool.fleet.save(body)
     for node in pool.fleet.nodes():pool.fleet.health(node, force=True)
@@ -408,3 +410,18 @@ def test_hidden_load_image_reference_is_copied_to_target_gpu(pool):
     assert row(pool, job['id'])['status'] == 'running'
     assert pool.second.jobs[0]['workflow_template']['4']['inputs']['image'] == 'two-ref-1.png'
     assert not pool.first.uploads and len(pool.second.uploads) == 1
+
+
+def test_user_concurrency_limit_keeps_second_job_queued_and_reports_rank(pool):
+    first = submit(pool)
+    pool.fleet.step('primary')
+    second = submit(pool)
+    pool.fleet.step('second')
+    assert row(pool, first['id'])['status'] == 'running'
+    assert row(pool, second['id'])['status'] == 'queued'
+    jobs = pool.one.get('/accounts/jobs').json()
+    assert jobs['user_concurrency'] == 1
+    assert next(job for job in jobs['items'] if job['id'] == second['id'])['queue_position'] == 1
+    independent = submit(pool, client=pool.two)
+    pool.fleet.step('second')
+    assert row(pool, independent['id'])['status'] == 'running'

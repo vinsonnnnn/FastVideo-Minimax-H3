@@ -4,6 +4,7 @@ One control process; independent bounded node workers. A submitted or uncertain
 job never moves to another GPU automatically. Node secrets stay server-side.
 """
 import concurrent.futures
+from statistics import median
 import copy
 import fcntl
 import hashlib
@@ -60,6 +61,13 @@ def atomic_json(path, data):
         temporary.unlink(missing_ok=True)
 
 
+ACTIVE_STATUSES = "('preparing','submitting','running','review')"
+QUEUE_ORDER = """SELECT j.* FROM jobs j JOIN users u ON u.id=j.user_id
+    WHERE j.status='queued' AND j.retry_after<=? AND u.status='active'
+    ORDER BY (SELECT max(e.created_at) FROM gpu_dispatch_events e JOIN jobs x ON x.id=e.job_id
+              WHERE x.user_id=j.user_id AND e.event='claimed') NULLS FIRST,j.created_at,j.id LIMIT 500"""
+
+
 class Fleet:
     def __init__(self, runtime):
         self.runtime, self.accounts = runtime, runtime.accounts
@@ -67,11 +75,12 @@ class Fleet:
         self.config_lock = threading.RLock()
         self.node_locks = {}
         self.process_lock = None
+        self.user_concurrency = 1
         with self.accounts.transaction() as db:
             columns = {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}
             for name, kind in [('node_id', 'TEXT'), ('dispatch_payload', 'TEXT'),
                                ('wait_reason', 'TEXT'), ('retry_after', 'REAL NOT NULL DEFAULT 0'),
-                               ('submitted_at', 'REAL'), ('poll_failed_at', 'REAL')]:
+                               ('submitted_at', 'REAL'), ('poll_failed_at', 'REAL'), ('progress', 'REAL')]:
                 if name not in columns:
                     db.execute('ALTER TABLE jobs ADD COLUMN ' + name + ' ' + kind)
             # Existing in-flight jobs must stay on the original server.
@@ -264,6 +273,30 @@ class Fleet:
                 'healthy_nodes': sum(n['enabled'] and n['health'].get('healthy', False) for n in nodes),
                 'free_slots': sum(n['free_slots'] for n in nodes), 'configured': self.configured}
 
+    def queue_details(self, jobs):
+        if not jobs or not any(job['status'] == 'queued' for job in jobs):
+            return
+        ordered = self.accounts.rows(QUEUE_ORDER, (time.time(),))
+        positions = {job['id']: index for index, job in enumerate(ordered, 1)}
+        snapshot = self.snapshot()
+        metrics = {}
+        for job in jobs:
+            if job['status'] != 'queued':
+                continue
+            job['queue_position'] = positions.get(job['id'])
+            workflow = job['workflow']
+            if workflow not in metrics:
+                recent = self.accounts.rows(
+                    "SELECT updated_at-submitted_at AS elapsed FROM jobs WHERE workflow=? AND status='done' AND submitted_at IS NOT NULL AND updated_at>submitted_at ORDER BY updated_at DESC LIMIT 20",
+                    (workflow,))
+                slots = sum(node['max_concurrency'] for node in snapshot['nodes'] if node['enabled'] and
+                            not node['draining'] and node['health'].get('healthy') and
+                            workflow in node['health'].get('available_workflows', []))
+                metrics[workflow] = (median(r['elapsed'] for r in recent) if len(recent) >= 3 else None, slots)
+            typical, slots = metrics[workflow]
+            if typical is not None and slots and job['queue_position']:
+                job['estimated_wait_seconds'] = round(typical * (job['queue_position']-1 + int(snapshot['free_slots']==0)) / slots)
+
     def event(self, db, job, node, event):
         db.execute('INSERT INTO gpu_dispatch_events(job_id,node_id,event,created_at) VALUES(?,?,?,?)',
                    (job, node, event, time.time()))
@@ -275,6 +308,10 @@ class Fleet:
             return False
         with self.accounts.transaction() as db:
             count = db.execute("SELECT count(*) FROM jobs WHERE node_id=? AND status IN ('preparing','submitting','running','review')", (node['id'],)).fetchone()[0]
+            user_active = db.execute(f"SELECT count(*) FROM jobs WHERE user_id=? AND status IN {ACTIVE_STATUSES}",
+                                     (job['user_id'],)).fetchone()[0]
+            if user_active >= self.user_concurrency:
+                return False
             if count >= node['max_concurrency']:
                 return False
             ranked = []
@@ -439,7 +476,14 @@ class Fleet:
         try:
             result = self.request(node, '/api/workflow/result?prompt_id=' + urllib.parse.quote(job['prompt_id']), timeout=10)
             with self.accounts.transaction() as db:
-                db.execute('UPDATE jobs SET poll_failed_at=NULL WHERE id=?', (job['id'],))
+                progress = result.get('progress')
+                if isinstance(progress, dict) and isinstance(progress.get('value'), (int,float)) and isinstance(progress.get('max'), (int,float)) and progress['max'] > 0:
+                    progress = 100 * progress['value'] / progress['max']
+                elif not isinstance(progress, (int,float)) or isinstance(progress, bool):
+                    progress = None
+                if progress is not None and not 0 <= progress <= 100:
+                    progress = None
+                db.execute('UPDATE jobs SET poll_failed_at=NULL,progress=coalesce(?,progress) WHERE id=?', (progress,job['id']))
             if result.get('error') or result.get('status') in ('failed', 'error'):
                 self.accounts.finish(job['id'], False, error='工作流执行失败，积分已退回')
             elif result.get('pending') is False:
@@ -475,7 +519,7 @@ class Fleet:
             if capacity <= 0:
                 return
             # Per-user round robin prevents one bulk batch starving other users.
-            queued = self.accounts.rows("SELECT j.* FROM jobs j JOIN users u ON u.id=j.user_id WHERE j.status='queued' AND j.retry_after<=? AND u.status='active' ORDER BY (SELECT max(e.created_at) FROM gpu_dispatch_events e JOIN jobs x ON x.id=e.job_id WHERE x.user_id=j.user_id AND e.event='claimed') NULLS FIRST,j.created_at,j.id LIMIT 500", (time.time(),))
+            queued = self.accounts.rows(QUEUE_ORDER, (time.time(),))
             for job in queued:
                 if capacity <= 0:
                     break
@@ -496,13 +540,16 @@ class Fleet:
 
     def explain_waiting(self):
         nodes = self.snapshot()['nodes']
-        for job in self.accounts.rows("SELECT id,workflow,wait_reason FROM jobs WHERE status='queued' AND retry_after<=? LIMIT 500", (time.time(),)):
+        for job in self.accounts.rows("SELECT id,user_id,workflow,wait_reason FROM jobs WHERE status='queued' AND retry_after<=? LIMIT 500", (time.time(),)):
             compatible = [n for n in nodes if n['enabled'] and not n['draining'] and job['workflow'] in n['workflows']]
             reason = '等待GPU空闲任务位'
             if not compatible:
                 reason = '暂无启用且兼容此工作流的节点，可等待扩容或取消退款'
             elif not any(n['health'].get('healthy') and job['workflow'] in n['health'].get('available_workflows', []) for n in compatible):
                 reason = '等待兼容节点、模型工作流或连接恢复，可取消退款'
+            active = self.accounts.rows(f"SELECT count(*) AS n FROM jobs WHERE user_id=? AND status IN {ACTIVE_STATUSES}", (job['user_id'],))[0]['n']
+            if active >= self.user_concurrency:
+                reason = '本账号已有执行中的或待核对任务，等待释放并发名额'
             if job['wait_reason'] != reason:
                 with self.accounts.transaction() as db:
                     db.execute("UPDATE jobs SET wait_reason=? WHERE id=? AND status='queued' AND retry_after<=?", (reason, job['id'], time.time()))
