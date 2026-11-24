@@ -105,6 +105,18 @@ def patch_bundle(source, name):
         source = re.sub(r'zealman-ComfyUI QQ群 \$\{[^}]*\}', "LichTV 工作流控制台", source)
     if name.startswith("VideoCanvasPage-"):
         source = patch_canvas(source)
+        token_guide = re.search(r'function (\w+)\(\)\{return n\.jsx\(zd,\{label:"令牌创建图示"', source)
+        if token_guide:
+            end = call_end(source, source.index("(zd,", token_guide.start()))
+            if source[end:end + 1] != "}":
+                raise ValueError("Unexpected video API token guide component")
+            source = source[:token_guide.start()] + source[end + 1:]
+            entry = f',n.jsx({token_guide[1]},{{}})'
+            if source.count(entry) != 1:
+                raise ValueError("Unexpected video API token guide entry")
+            source = source.replace(entry, "")
+        if "令牌创建图示" in source:
+            raise ValueError("Video API token guide changed; review the adapter")
         source = remove_calls(source, "div", lambda part: 'className:"h3-qq",' in part[:85])
         source = remove_calls(source, "div", lambda part: 'className:"h3-mirror-links",' in part[:100])
         source = re.sub(r'const Yd=\[\{name:"AutoDL3群".*?\}\];', "const Yd=[];", source, count=1)

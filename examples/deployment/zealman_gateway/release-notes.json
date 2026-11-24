@@ -2,6 +2,21 @@
   "product": "LichTV",
   "releases": [
     {
+      "version": "1.4.4",
+      "date": "2026-11-24",
+      "status": "released",
+      "title": "视频 API Key 设置",
+      "added": [],
+      "fixed": [
+        "移除画布视频 API Key 设置里的令牌创建图示入口及弹图。"
+      ],
+      "validation": [
+        "隔离浏览器核对图示已移除，添加 Key 仍可显示令牌输入框。"
+      ],
+      "deployment": "发布至现有 LichTV 公网入口。",
+      "limitations": []
+    },
+    {
       "version": "1.4.3",
       "date": "2026-11-24",
       "status": "released",
