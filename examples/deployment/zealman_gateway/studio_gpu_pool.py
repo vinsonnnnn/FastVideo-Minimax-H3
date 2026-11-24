@@ -484,13 +484,27 @@ class Fleet:
                 if progress is not None and not 0 <= progress <= 100:
                     progress = None
                 db.execute('UPDATE jobs SET poll_failed_at=NULL,progress=coalesce(?,progress) WHERE id=?', (progress,job['id']))
+            if job.get('cancel_requested') and result.get('pending') is False:
+                self.accounts.finish(job['id'], False)
+                return
+            if job.get('cancel_requested') and result.get('pending') is True:
+                queue = self.request(node, '/api/comfy/proxy/queue', timeout=5)
+                prompt = job['prompt_id']
+                if any(isinstance(item,list) and len(item)>1 and item[1]==prompt for item in queue.get('queue_pending',[])):
+                    self.request(node, '/api/comfy/proxy/queue', {'delete':[prompt]}, timeout=5)
+                    queue = self.request(node, '/api/comfy/proxy/queue', timeout=5)
+                    if all(isinstance(queue.get(key),list) for key in ('queue_pending','queue_running')) and not any(
+                            isinstance(item,list) and len(item)>1 and item[1]==prompt
+                            for key in ('queue_pending','queue_running') for item in queue[key]):
+                        self.accounts.finish(job['id'], False)
+                        return
             if result.get('error') or result.get('status') in ('failed', 'error'):
                 self.accounts.finish(job['id'], False, error='工作流执行失败，积分已退回')
             elif result.get('pending') is False:
                 if result.get('results') or result.get('outputs'):
                     published = self.runtime.publish(job, result)
-                    self.accounts.finish(job['id'], True, published)
-                    if hasattr(self.runtime, 'canvas'):
+                    saved=self.accounts.finish(job['id'], True, published)
+                    if saved and hasattr(self.runtime, 'canvas'):
                         self.runtime.canvas.published(job, published)
                 else:
                     self.accounts.finish(job['id'], False, error='任务没有产出文件，积分已退回')

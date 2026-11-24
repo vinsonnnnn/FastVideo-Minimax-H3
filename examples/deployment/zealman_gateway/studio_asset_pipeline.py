@@ -181,8 +181,18 @@ def install(app, accounts, runtime, user):
     @app.get('/production/image-workflows')
     def workflows(request: Request):
         user(request)
-        return {'items': [{'id': p['id'], 'reference_required': p.get('reference_required', False),
-                           'reference_slots': image_capacity(p)} for p in runtime.catalog if not p.get('duration_key') and accepts_prompt(p)]}
+        from studio_accounts import IMAGE_RATIOS, VIDEO_RATIOS, REFERENCE_STRENGTH_FIELDS
+        items=[]
+        for plan in runtime.catalog:
+            if plan.get('duration_key') or not accepts_prompt(plan):
+                continue
+            fields={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
+            has_dimensions={'width','height'}<=fields or {'自定义宽','自定义高'}<=fields
+            items.append({'id':plan['id'],'reference_required':plan.get('reference_required',False),'reference_slots':image_capacity(plan),
+                          'aspect_ratios':list(IMAGE_RATIOS if has_dimensions else VIDEO_RATIOS if 'aspect_ratio' in fields else {}),
+                          'qualities':[.4,1,2] if has_dimensions or 'megapixels' in fields else [],
+                          'reference_strength':bool(fields & REFERENCE_STRENGTH_FIELDS)})
+        return {'items':items}
     @app.put('/production/projects/{project_id}/assets/{asset_key}/primary')
     def primary(project_id: str, asset_key: str, body: PrimaryImage, request: Request):
         account = user(request); pipeline.canvas.asset(account['id'], body.image_id)

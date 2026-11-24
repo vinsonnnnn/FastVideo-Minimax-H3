@@ -7,6 +7,18 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
 
+TEXT_PRESETS = {
+    'platform-deepseek': ('DeepSeek', 'https://api.deepseek.com', 'deepseek-flash'),
+    'platform-kimi': ('Kimi', 'https://api.moonshot.cn/v1', 'kimi-k2.5'),
+}
+
+
+class TextPresetInput(BaseModel):
+    model: str = Field(min_length=1,max_length=150,pattern=r'^[a-zA-Z0-9_.-]+$')
+    api_key: str = Field(default='',max_length=2000)
+    clear: bool = False
+
+
 class SoftwareInput(BaseModel):
     registration_open:bool=True
     generation_paused:bool=False
@@ -27,10 +39,44 @@ class Operations:
         rows=self.accounts.rows('SELECT payload FROM software_settings WHERE id=1')
         return json.loads(rows[0]['payload']) if rows else {}
 
-    def model(self):
+    def preset_config(self):
+        row=self.accounts.rows('SELECT payload FROM software_settings WHERE id=2')
+        return json.loads(row[0]['payload']) if row else {}
+
+    def presets(self, configured_only=True):
+        data=self.preset_config()
+        result=[]
+        for identifier,(name,base_url,default_model) in TEXT_PRESETS.items():
+            value=data.get(identifier,{})
+            key=value.get('api_key','')
+            if key or not configured_only:
+                result.append({'id':identifier,'name':name,'kind':'text','base_url':base_url,'api_key':key,
+                               'models':[value.get('model',default_model)],'shared':True})
+        return result
+
+    def models(self):
         data=self.config()
+        custom=[]
         if data.get('text_base_url') and data.get('text_model'):
-            return {'id':'platform-text','name':'平台文本模型','kind':'text','base_url':data['text_base_url'],'api_key':data.get('text_api_key',''),'models':[data['text_model']],'shared':True}
+            custom.append({'id':'platform-text','name':'平台文本模型','kind':'text','base_url':data['text_base_url'],
+                           'api_key':data.get('text_api_key',''),'models':[data['text_model']],'shared':True})
+        return custom+self.presets()
+
+    def model(self):
+        return next(iter(self.models()),None)
+
+    def save_preset(self,user,identifier,body):
+        self.authorize(user)
+        if identifier not in TEXT_PRESETS:
+            raise HTTPException(404,'文本模型预设不存在')
+        with self.accounts.transaction() as db:
+            row=db.execute('SELECT payload FROM software_settings WHERE id=2').fetchone()
+            current=json.loads(row['payload']) if row else {}
+            key='' if body.clear else body.api_key.strip() or current.get(identifier,{}).get('api_key','')
+            current[identifier]={'model':body.model,'api_key':key}
+            db.execute('INSERT OR REPLACE INTO software_settings VALUES(2,?)',(json.dumps(current),))
+            db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',
+                       (user['id'],'更新 '+TEXT_PRESETS[identifier][0]+' 文本模型配置',time.time()))
 
     def authorize(self,user):
         if user['role'] not in ('admin','software_admin'):raise HTTPException(403,'需要软件管理权限')
@@ -67,6 +113,17 @@ def install(app,accounts,runtime,user):
         account=user(request);ops.authorize(account);settings=ops.config();settings.pop('text_api_key',None)
         return {'settings':settings,'text_key_configured':bool(ops.config().get('text_api_key')),'workflows':[{'id':w['id'],'category':w['category']} for w in runtime.catalog],
                 'permissions':['软件设置','平台文本模型','工作流开关','GPU节点管理'],'audit':accounts.rows('SELECT a.action,a.created_at,u.username FROM software_audit a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30')}
+    @app.get('/software/text-presets')
+    def presets(request: Request):
+        ops.authorize(user(request))
+        return {'items':[{k:v for k,v in item.items() if k!='api_key'} | {'configured':bool(item['api_key'])}
+                         for item in ops.presets(configured_only=False)]}
+
+    @app.put('/software/text-presets/{identifier}')
+    def save_preset(identifier: str,body: TextPresetInput,request: Request):
+        ops.save_preset(user(request),identifier,body)
+        return {'success':True}
+
     @app.put('/software/admin')
     def save(body:SoftwareInput,request:Request):
         ops.save(user(request),body,runtime.catalog);return {'success':True}

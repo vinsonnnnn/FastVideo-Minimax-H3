@@ -177,7 +177,15 @@ class Story:
             shared=self.runtime.operations.model()
             if shared:return shared,shared['models'][0]
         if not provider_id or not model:raise HTTPException(400,'请在“文本模型设置”配置API并设为默认，再使用AI步骤；也可以手动编辑')
-        provider=self.services['provider_by_id'](provider_id)
+        try:
+            provider=self.services['provider_by_id'](provider_id)
+        except HTTPException as error:
+            if error.status_code!=404 or choice.provider_id or not hasattr(self.runtime,'operations'):
+                raise
+            shared=self.runtime.operations.model()
+            if not shared:
+                raise HTTPException(400,'请配置或重新选择默认文本模型') from None
+            return shared,shared['models'][0]
         if provider['kind']!='text' or model not in provider['models']:raise HTTPException(400,'请选择有效的文本模型')
         return provider,model
 

@@ -38,3 +38,17 @@
 .ws-image-ref-upload img{display:block;width:100%;height:65px;object-fit:cover;border-radius:5px}
 .ws-image-ref-pick{font-size:11px!important;padding:4px 6px;min-height:24px;margin-top:4px}
 .ws-image-ref-remove{position:absolute;top:6px;right:6px;background:#172020;color:white;border:0;border-radius:4px}
+
+.ws-image-task-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+.ws-image-job-count{border-radius:10px;background:#b2e8d1;color:#13201a;padding:0 6px}
+.ws-image-tasks-list{max-height:58vh;overflow:auto}
+.ws-image-tasks-list details{margin:8px 0;padding:10px;border:1px solid #54665d;border-radius:10px}
+.ws-image-tasks-list summary{cursor:pointer;display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+.ws-image-tasks-list summary img{width:64px;height:48px;object-fit:cover;border-radius:6px}
+.ws-image-tasks-list summary small{display:block;margin-top:3px;opacity:.85}
+.ws-image-tasks-list dl{display:grid;grid-template-columns:130px 1fr;gap:6px}
+.ws-image-tasks-list dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.ws-image-thumbnails{display:flex;gap:6px;max-width:100%;overflow:auto}
+.ws-image-thumbnails button{background:none;border:1px solid #54665d;border-radius:6px;padding:2px;cursor:pointer}
+.ws-image-thumbnails button img{width:70px;height:50px;object-fit:cover}
+.ws-history-prompt{width:100%;text-align:left;margin:5px 0;white-space:normal}

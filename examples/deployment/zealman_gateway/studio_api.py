@@ -99,6 +99,8 @@ def remote_json(provider, suffix, payload=None):
     headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
     if provider.get('api_key'):
         headers['Authorization'] = 'Bearer ' + provider['api_key']
+    if suffix=='/chat/completions' and payload and provider.get('id') in ('platform-deepseek','platform-kimi') and (str(payload.get('model','')).startswith(('kimi-k2.', 'kimi-k3','deepseek-flash','deepseek-v4'))):
+        payload={**payload,'thinking':{'type':'disabled'}}
     request = urllib.request.Request(base + suffix, data=None if payload is None else json.dumps(payload).encode(), headers=headers)
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=180) as response:
@@ -121,13 +123,14 @@ def health():
 def library():
     with LOCK:
         data = read_store()
-    if hasattr(app.state,'operations'):
-        shared=app.state.operations.model()
-        if shared:
-            data={**data,'providers':[shared,*data['providers']],'defaults':{**data['defaults'],'text':data['defaults'].get('text') or {'kind':'text','provider_id':'platform-text','model':shared['models'][0]}}}
+    shared=app.state.operations.models() if hasattr(app.state,'operations') else []
+    providers=[*shared,*data['providers']]
+    defaults=dict(data['defaults'])
+    if shared and not any(provider['id']==(defaults.get('text') or {}).get('provider_id') for provider in providers):
+        defaults['text']={'kind':'text','provider_id':shared[0]['id'],'model':shared[0]['models'][0]}
     return {'novels': [{key: value for key, value in item.items() if key != 'text'} for item in data['novels']],
-            'scripts': data['scripts'], 'providers': [public_provider(item) for item in data['providers']],
-            'defaults': data['defaults']}
+            'scripts': data['scripts'], 'providers': [public_provider(item) for item in providers],
+            'defaults': defaults, 'platform_text_ready':bool(shared)}
 
 
 def decode_document(filename, content):
@@ -355,8 +358,8 @@ def add_provider(body: ProviderInput):
 
 
 def provider_by_id(provider_id):
-    if provider_id=='platform-text' and hasattr(app.state,'operations'):
-        shared=app.state.operations.model()
+    if hasattr(app.state,'operations'):
+        shared=next((item for item in app.state.operations.models() if item['id']==provider_id),None)
         if shared:return shared
     for item in read_store()['providers']:
         if item['id'] == provider_id:

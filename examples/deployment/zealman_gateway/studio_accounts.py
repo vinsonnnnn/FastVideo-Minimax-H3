@@ -85,6 +85,10 @@ class Accounts:
                 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status,created_at);
                 CREATE TABLE IF NOT EXISTS rate_limits(key TEXT PRIMARY KEY,count INTEGER NOT NULL,until REAL NOT NULL);
             ''')
+            columns={r['name'] for r in db.execute('PRAGMA table_info(jobs)')}
+            for field,kind in [('input_json','TEXT'),('hidden_at','REAL'),('cancel_requested','REAL')]:
+                if field not in columns:
+                    db.execute('ALTER TABLE jobs ADD COLUMN '+field+' '+kind)
         self.path.chmod(0o600)
 
     def connect(self):
@@ -167,7 +171,7 @@ class Accounts:
 
     def create_job(self, user, body, payload, seconds):
         fingerprint=dict(body)
-        for key in ('script_id','project_id','scene_id','asset_key','images'):
+        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
         content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
@@ -178,6 +182,11 @@ class Accounts:
                 if existing['body_hash'] != body_hash:
                     raise HTTPException(409, '重复提交标识对应的内容不同，请重新提交')
                 return self.job_public(dict(existing))
+            if body.get('node_shot_id') and db.execute(
+                "SELECT 1 FROM jobs WHERE user_id=? AND json_extract(context_json,'$.node_graph_id')=? "
+                "AND json_extract(context_json,'$.node_shot_id')=? AND status IN ('queued','preparing','submitting','running','review')",
+                (user['id'],body['node_graph_id'],body['node_shot_id'])).fetchone():
+                raise HTTPException(409,'该镜头已有待处理任务')
             active = db.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND status IN ('queued','preparing','submitting','running','review')", (user['id'],)).fetchone()[0]
             if active >= 30:
                 raise HTTPException(429, '待处理任务最多30个，请等待完成')
@@ -187,7 +196,8 @@ class Accounts:
             db.execute('INSERT INTO jobs(id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,created_at,updated_at) '
                        "VALUES(?,?,?,?,?,?,?,?, 'queued',?,?)", (job_id, user['id'], body['idempotency_key'], body_hash,
                         body['workflow_id'], seconds, cost, json.dumps(payload, ensure_ascii=False), stamp, stamp))
-            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key') if body.get(key)}
+            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id') if body.get(key)}
+            db.execute('UPDATE jobs SET input_json=? WHERE id=?',(content,job_id))
             if context:
                 db.execute('UPDATE jobs SET context_json=? WHERE id=?',(json.dumps(context),job_id))
             return self.job_public(dict(db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()))
@@ -201,6 +211,7 @@ class Accounts:
         result['wait_reason']=row.get('wait_reason')
         result['progress']=row.get('progress')
         result['submitted_at']=row.get('submitted_at')
+        result['cancel_requested']=bool(row.get('cancel_requested'))
         return result
 
     def finish(self, job_id, success, result=None, error=None):
@@ -208,10 +219,15 @@ class Accounts:
             row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
             if not row or row['status'] in ('done', 'failed', 'cancelled'):
                 return
+            if row['cancel_requested']:
+                self.change(db,row['user_id'],row['cost'],'refund','refund:'+job_id,'取消任务')
+                db.execute("UPDATE jobs SET status='cancelled',updated_at=?,wait_reason=NULL WHERE id=?",(time.time(),job_id))
+                return False
             if not success:
                 self.change(db, row['user_id'], row['cost'], 'refund', 'refund:' + job_id, '任务失败，积分退回')
             db.execute('UPDATE jobs SET status=?,result=?,error=?,updated_at=? WHERE id=?',
                        ('done' if success else 'failed', json.dumps(result) if result else None, error, time.time(), job_id))
+            return True
 
     def confirm_order(self, actor, order_id, receipt):
         if actor['role'] != 'admin':
@@ -293,6 +309,8 @@ class StatusInput(Input):
 
 VIDEO_QUALITIES = (0.4, 0.9, 2.0)
 VIDEO_RATIOS = {'16:9 (Widescreen)': 16/9, '9:16 (Portrait Widescreen)': 9/16, '1:1 (Square)': 1}
+IMAGE_RATIOS = VIDEO_RATIOS | {'2:3':2/3,'3:4':3/4,'4:3':4/3,'3:2':3/2,'21:9':21/9}
+REFERENCE_STRENGTH_FIELDS = {'denoise','reference_strength','ref_strength'}
 
 
 def video_dimensions(aspect_ratio, megapixels):
@@ -319,8 +337,9 @@ class Generation(Input):
     script_id: str | None = None
     project_id: str | None = None
     scene_id: str | None = None
-    aspect_ratio: str | None = Field(default=None, pattern=r'^(16:9 \(Widescreen\)|9:16 \(Portrait Widescreen\)|1:1 \(Square\))$')
+    aspect_ratio: str | None = Field(default=None, pattern=r'^(16:9 \(Widescreen\)|9:16 \(Portrait Widescreen\)|1:1 \(Square\)|2:3|3:4|4:3|3:2|21:9)$')
     megapixels: float | None = Field(default=None, ge=0.15, le=2)
+    reference_strength: float | None = Field(default=None,ge=0,le=1,allow_inf_nan=False)
     idempotency_key: str = Field(min_length=8, max_length=100)
 
 
@@ -347,6 +366,12 @@ class Runtime:
             raise HTTPException(422, '该工作流尚未开放积分生成，请选择已接入的工作流')
         if plan.get('duration_key') and body.megapixels is not None and body.megapixels not in video_qualities(plan):
             raise HTTPException(422, '该视频工作流未开放所选分辨率')
+        field_names={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
+        if body.aspect_ratio and body.aspect_ratio not in VIDEO_RATIOS:
+            if plan.get('duration_key') or not ({'width','height'}<=field_names or {'自定义宽','自定义高'}<=field_names):
+                raise HTTPException(422,'当前工作流不支持该画幅')
+        if body.reference_strength is not None and (plan.get('duration_key') or not field_names & REFERENCE_STRENGTH_FIELDS):
+            raise HTTPException(422,'当前工作流没有可调参考强度')
         dependency=None
         if hasattr(self,'director'):body,dependency=self.director.submission(body,user,plan)
         requested_images = body.images or ([body.image] if body.image else [])
@@ -391,11 +416,12 @@ class Runtime:
                 value, prompt_set = body.prompt, True
             if not plan.get('duration_key') and (field=='seed' or alias.endswith(':seed')) and type(value) is int:
                 value = secrets.randbelow(2**31)
-            if field=='aspect_ratio' and body.aspect_ratio is not None:value=body.aspect_ratio
+            if field=='aspect_ratio' and body.aspect_ratio in VIDEO_RATIOS:value=body.aspect_ratio
+            if field in REFERENCE_STRENGTH_FIELDS and body.reference_strength is not None:value=body.reference_strength
             if field=='megapixels' and body.megapixels is not None:value=body.megapixels
             if not plan.get('duration_key') and body.aspect_ratio and field in ('width','height','自定义宽','自定义高'):
                 import math
-                ratio={'16:9 (Widescreen)':16/9,'9:16 (Portrait Widescreen)':9/16,'1:1 (Square)':1}[body.aspect_ratio]
+                ratio=IMAGE_RATIOS[body.aspect_ratio]
                 pixels=1024*1024*(body.megapixels or 1)
                 value=round(math.sqrt(pixels*ratio if field in ('width','自定义宽') else pixels/ratio)/32)*32
             if plan.get('duration_key') and alias in ('param_4','param_5') and (body.aspect_ratio or body.megapixels):
@@ -637,7 +663,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
     @app.get('/accounts/jobs')
     def jobs(request: Request):
         account = user(request)
-        items = [accounts.job_public(row) for row in accounts.rows('SELECT * FROM jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (account['id'],))]
+        items = [accounts.job_public(row) for row in accounts.rows('SELECT * FROM jobs WHERE user_id=? AND hidden_at IS NULL ORDER BY created_at DESC LIMIT 100', (account['id'],))]
         runtime.fleet.queue_details(items)
         return {'items': items, 'user_concurrency': runtime.fleet.user_concurrency,
                 'queue_size': accounts.rows("SELECT count(*) AS n FROM jobs WHERE status IN ('queued','preparing','running','submitting','review')")[0]['n']}
@@ -660,11 +686,14 @@ def install(app, root, panel, catalog=None, start_worker=True):
                 raise HTTPException(404, '任务不存在')
             if row['status'] == 'cancelled':
                 return {'ok': True}
-            if row['status'] != 'queued':
-                raise HTTPException(409, '任务已开始，不能取消其他用户共用的GPU进程')
+            if row['status'] in ('submitting','running') and row['seconds']==0:
+                db.execute('UPDATE jobs SET cancel_requested=coalesce(cancel_requested,?) WHERE id=?',(time.time(),job_id))
+                return {'ok':True,'released':False}
+            if row['status'] not in ('queued','preparing'):
+                raise HTTPException(409, '当前任务不能取消，请核对来源节点状态')
             accounts.change(db, account['id'], row['cost'], 'refund', 'refund:' + job_id, '排队任务取消')
             db.execute("UPDATE jobs SET status='cancelled',updated_at=? WHERE id=?", (time.time(), job_id))
-        return {'ok': True}
+        return {'ok': True,'released':True}
 
     @app.post('/accounts/admin/jobs/{job_id}/resolve')
     async def resolve(job_id: str, request: Request):
@@ -862,6 +891,10 @@ def install(app, root, panel, catalog=None, start_worker=True):
     install_gpu_pool(app,runtime,user)
     from studio_asset_pipeline import install as install_asset_pipeline
     install_asset_pipeline(app,accounts,runtime,user)
+    from studio_node_canvas import install as install_node_canvas
+    install_node_canvas(app,accounts,runtime,user)
+    from studio_image_jobs import install as install_image_jobs
+    install_image_jobs(app,accounts,runtime,user)
     from studio_runs import install as install_runs
     install_runs(app,accounts,runtime,user,start_worker)
 
