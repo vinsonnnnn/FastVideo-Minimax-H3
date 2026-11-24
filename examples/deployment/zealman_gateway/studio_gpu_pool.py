@@ -503,9 +503,12 @@ class Fleet:
             elif result.get('pending') is False:
                 if result.get('results') or result.get('outputs'):
                     published = self.runtime.publish(job, result)
-                    saved=self.accounts.finish(job['id'], True, published)
-                    if saved and hasattr(self.runtime, 'canvas'):
-                        self.runtime.canvas.published(job, published)
+                    if published.get('results') or published.get('outputs'):
+                        saved = self.accounts.finish(job['id'], True, published)
+                        if saved and hasattr(self.runtime, 'canvas'):
+                            self.runtime.canvas.published(job, published)
+                    else:
+                        self.accounts.finish(job['id'], False, error='任务只返回临时预览，未生成正式文件，积分已退回')
                 else:
                     self.accounts.finish(job['id'], False, error='任务没有产出文件，积分已退回')
             elif time.time() - (job.get('submitted_at') or job['updated_at']) > node['max_job_seconds']:

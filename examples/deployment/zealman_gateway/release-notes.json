@@ -2,6 +2,22 @@
   "product": "LichTV",
   "releases": [
     {
+      "version": "1.5.1",
+      "date": "2026-11-24",
+      "status": "released",
+      "title": "生图队列恢复",
+      "added": [],
+      "fixed": [
+        "保存正式结果时忽略 ComfyUI 的临时预览；仅有临时预览时按失败处理并释放任务位。",
+        "用原任务号恢复待核对任务时清除旧的轮询超时计时。"
+      ],
+      "validation": [
+        "覆盖临时预览与正式图片混合返回、仅返回预览和并发名额释放。"
+      ],
+      "deployment": "发布至现有 LichTV 公网 IP 入口。",
+      "limitations": []
+    },
+    {
       "version": "1.5.0",
       "date": "2026-11-24",
       "status": "released",

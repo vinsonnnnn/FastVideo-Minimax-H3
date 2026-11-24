@@ -459,11 +459,19 @@ class Runtime:
         return payload, seconds
 
     def publish(self, job, result):
+        def temporary_preview(value):
+            if not isinstance(value, str) or not value.startswith('/api/comfy/view?'):
+                return False
+            url = urllib.parse.urlsplit(value)
+            return urllib.parse.parse_qs(url.query).get('type') == ['temp']
+
         def transform(value):
             if isinstance(value, list):
-                return [transform(item) for item in value]
+                return [transform(item) for item in value if not (
+                    temporary_preview(item) or isinstance(item, dict) and temporary_preview(item.get('url'))
+                )]
             if isinstance(value, dict):
-                return {key: transform(item) for key, item in value.items()}
+                return {key: transform(item) for key, item in value.items() if not temporary_preview(item)}
             if isinstance(value, str) and (value.startswith('/output/') or value.startswith('/api/comfy/view')):
                 media = self.fleet.register_media(job, value) if job.get('node_id') else self.accounts.media(job['user_id'], value, 'output', job['id'])
                 return '/studio-api/accounts/media/' + media['id']
@@ -704,7 +712,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
             raise HTTPException(409, '该任务不处于待核对状态')
         if body.get('prompt_id') and re.fullmatch(r'[\w-]{16,80}', body['prompt_id']):
             with accounts.transaction() as db:
-                db.execute("UPDATE jobs SET status='running',prompt_id=?,error=NULL,updated_at=? WHERE id=?", (body['prompt_id'], time.time(), job_id))
+                db.execute("UPDATE jobs SET status='running',prompt_id=?,error=NULL,poll_failed_at=NULL,updated_at=? WHERE id=? AND status='review'", (body['prompt_id'], time.time(), job_id))
         elif body.get('confirmed_not_running') is True:
             accounts.finish(job_id, False, error='管理员核实未执行，积分已退回')
         else:

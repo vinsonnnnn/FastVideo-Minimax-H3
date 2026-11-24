@@ -112,3 +112,32 @@ def test_text_presets_share_models_without_returning_keys(env):
     assert 'synthetic-test-secret' not in json.dumps(library)
     assert 'synthetic-test-secret' not in operator.get(route).text
     assert studio.provider_by_id('platform-kimi')['base_url']=='https://api.moonshot.cn/v1'
+
+
+def test_gpu_poll_ignores_temporary_previews_and_releases_slot(env):
+    owner, _, studio, monkeypatch = env
+    runtime = studio.app.state.account_runtime
+    node = runtime.fleet.node('primary')
+    preview = {'type': 'image', 'url': '/api/comfy/view?filename=preview.png&type=temp'}
+    final = {'type': 'image', 'url': '/output/final.png'}
+
+    for index, images in enumerate(([preview, final], [preview])):
+        response = owner.post('/accounts/jobs', json={'workflow_id': 'API-B18-Qwenimage2.1',
+                              'prompt': 'A copper key', 'idempotency_key': f'preview-regression-{index}'})
+        assert response.status_code == 200
+        identifier = response.json()['id']
+        with runtime.accounts.transaction() as db:
+            db.execute("UPDATE jobs SET status='running',node_id='primary',prompt_id='test-prompt' WHERE id=?",
+                       (identifier,))
+        job = runtime.accounts.rows('SELECT * FROM jobs WHERE id=?', (identifier,))[0]
+        monkeypatch.setattr(runtime.fleet, 'request', lambda *args, **kwargs: {'pending': False, 'results': images})
+        runtime.fleet.poll(node, job)
+        published = owner.get('/accounts/jobs/'+identifier).json()
+        if index == 0:
+            assert published['status'] == 'done'
+            result = published['result']['results']
+            assert len(result) == 1 and result[0]['url'].startswith('/studio-api/accounts/media/')
+        else:
+            assert published['status'] == 'failed'
+            assert '只返回临时预览' in published['error']
+        assert not runtime.fleet.active('primary')
