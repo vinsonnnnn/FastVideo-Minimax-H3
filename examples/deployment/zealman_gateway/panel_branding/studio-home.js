@@ -220,7 +220,25 @@ function renderSurface() {
   if(state.view==='lab'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${lab.render()}</div>`;membership.renderAccount();return;}
   if(state.view==='releases'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${releasePanel.render()}</div>`;membership.renderAccount();return;}
   if(directorViews.has(state.view)){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${directorPanel.render(state.view)}</div>`;membership.renderAccount();return;}
-  if(productionViews.has(state.view)){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${production.render(state.view)}</div>`;membership.renderAccount();return;}
+  if(productionViews.has(state.view)){
+    const surface=$('#studio-surface');
+    const previousDetail=surface.querySelector('.va-detail');
+    const scrollTop=surface.scrollTop, detailTop=previousDetail?.scrollTop||0;
+    const activeCard=previousDetail&&[...surface.querySelectorAll('[data-va-card]')].find(card=>{
+      const rect=card.getBoundingClientRect();
+      return rect.bottom>surface.getBoundingClientRect().top&&rect.top<surface.getBoundingClientRect().bottom;
+    });
+    const anchor=activeCard&&{key:activeCard.dataset.vaCard,top:activeCard.getBoundingClientRect().top};
+    surface.innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${production.render(state.view)}</div>`;
+    surface.scrollTop=scrollTop;
+    if(anchor){
+      const next=[...surface.querySelectorAll('[data-va-card]')].find(card=>card.dataset.vaCard===anchor.key);
+      if(next)surface.scrollTop+=next.getBoundingClientRect().top-anchor.top;
+    }
+    const detail=surface.querySelector('.va-detail');
+    if(detail)detail.scrollTop=detailTop;
+    membership.renderAccount();return;
+  }
   if(state.view==='assets'){$('#studio-surface').innerHTML=`<div class="st-container">${header()}${assetTabs()}${journey()}${assets.render()}</div>`;membership.renderAccount();return;}
   if(memberViews.has(state.view)) {$("#studio-surface").innerHTML=`<div class="st-container">${header()}${membership.render(state.view)}</div>`;membership.renderAccount();return;}
   if (workspaceViews.has(state.view)) {

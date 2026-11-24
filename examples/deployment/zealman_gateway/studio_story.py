@@ -164,6 +164,26 @@ def sync_references(node,specs,canvas,user_id):
         node['api']['workflowId']=TEXT_WORKFLOW
 
 
+def is_script_draft(node):
+    return bool(node.get('source_prompt') and node['source_prompt'] == node.get('prompt'))
+
+
+def link_script_drafts(project, canvas, user_id):
+    from studio_director import aliases, asset_mentions
+
+    specs = project.get('production_assets', [])
+    if not specs:
+        return
+    handles = aliases(project)
+    for node in project['nodes']:
+        if node.get('type') != 'api' or not is_script_draft(node) or node.get('asset_links_manual'):
+            continue
+        _, names = asset_mentions(node['source_prompt'], handles, mark_names=True)
+        keys = [handles[name]['key'] for name in names]
+        node['asset_keys'] = list(dict.fromkeys([*node.get('asset_keys', []), *keys]))[:9]
+        sync_references(node, specs, canvas, user_id)
+
+
 class Story:
     def __init__(self,app,canvas):
         self.canvas,self.accounts,self.runtime=canvas,canvas.accounts,canvas.runtime
@@ -222,9 +242,15 @@ class Story:
             previous=project.get('production_assets',[])
             old={item['key']:item for item in previous}
             removed={item['key'] for item in previous}-{item.key for item in items}
-            if any(set(node.get('asset_keys',[]))&removed for node in project['nodes']):
-                raise HTTPException(409,'部分资产已被分镜使用，请先在分镜取消关联再删除')
+            for node in project['nodes']:
+                if not set(node.get('asset_keys', [])) & removed:
+                    continue
+                if not is_script_draft(node) or node.get('asset_links_manual'):
+                    raise HTTPException(409,'部分资产已被分镜使用，请先在分镜取消关联再删除')
+                node['asset_keys'] = [key for key in node['asset_keys'] if key not in removed]
+                sync_references(node, previous, self.canvas, user_id)
             project['production_assets']=[{**item.model_dump(),'image_ids':old.get(item.key,{}).get('image_ids',[])} for item in items]
+            link_script_drafts(project, self.canvas, user_id)
         return self.mutate(user_id,project_id,edit)
 
     def save_shots(self,user_id,project_id,shots,new_plan=False):
@@ -263,8 +289,11 @@ class Story:
                       'asset_keys':list(dict.fromkeys(shot.asset_keys)),'api':api,'folderName':str(index+1),
                       'x':old.get('x',40+(index%2)*1220),'y':old.get('y',40+(index//2)*800),'status':old.get('status','idle'),
                       'images':old.get('images',[None]*9),'audios':old.get('audios',[None]*3),'videos':old.get('videos',[None])}
+                if node.get('source_prompt') and node['asset_keys'] != old.get('asset_keys', []):
+                    node['asset_links_manual'] = True
                 nodes.append(node)
-            project.update(nodes=nodes,storyboard_ready=all(n['prompt'].strip() for n in nodes),apiMode='node')
+            project.update(nodes=nodes,storyboard_ready=all(n['prompt'].strip() and not is_script_draft(n)
+                                                            for n in nodes),apiMode='node')
             for index, (shot, node) in enumerate(zip(shots, nodes, strict=True)):
                 continuity = shot.continuity
                 if continuity is None and node.get('continuity', {}).get('enabled'):
@@ -353,6 +382,16 @@ def install(app,accounts,runtime,user):
     @app.put('/production/projects/{project_id}/shots')
     def save_shots(project_id:str,body:ShotSave,request:Request):
         return {'project':story.save_shots(user(request)['id'],project_id,body.shots)}
+
+    @app.post('/production/projects/{project_id}/sync-storyboard-assets')
+    def sync_storyboard_assets(project_id: str, request: Request):
+        owner = user(request)['id']
+        def edit(project):
+            link_script_drafts(project, story.canvas, owner)
+            for shot in project['nodes']:
+                if shot.get('type') == 'api' and shot.get('asset_keys'):
+                    sync_references(shot, project.get('production_assets', []), story.canvas, owner)
+        return {'project': story.mutate(owner, project_id, edit)}
 
     @app.put('/production/projects/{project_id}/shots/{shot_id}/reference')
     def edit_shot_reference(project_id: str, shot_id: str, body: ShotReferenceEdit, request: Request):

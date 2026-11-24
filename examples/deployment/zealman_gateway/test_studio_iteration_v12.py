@@ -29,7 +29,9 @@ def test_asset_skill_uses_original_reference_selected_style_and_keeps_source(env
     calls=mocked(studio,monkeypatch,{'assets':[asset(),asset('kitchen','location','厨房'),asset('bowl','prop','白碗')]})
     result=one.post('/production/assets',json={'script_id':script['id'],'project_id':project['id']})
     assert result.status_code==200,result.text
-    p=result.json()['project'];assert p['asset_skill']=='script-asset-designer' and p['nodes']==before
+    p=result.json()['project'];assert p['asset_skill']=='script-asset-designer'
+    assert [{k:v for k,v in node.items() if k not in ('asset_keys','production_refs')} for node in p['nodes']]==before
+    assert set(p['nodes'][0]['asset_keys'])=={'mother','kitchen'}
     assert p['visual_style']['prompt'] in calls[0][1]['messages'][0]['content']
     assert '仅输出assets JSON' in calls[0][1]['messages'][0]['content'] and '资产 @引用规则' in calls[0][1]['messages'][0]['content']
     assert len(p['production_assets'])==3 and one.get('/accounts/jobs').json()['items']==[]

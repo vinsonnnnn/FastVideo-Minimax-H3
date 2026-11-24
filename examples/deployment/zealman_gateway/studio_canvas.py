@@ -171,6 +171,8 @@ class Canvas:
         return project
 
     def import_script(self, user_id, script_id):
+        from studio_story import link_script_drafts
+
         script = self.script(user_id, script_id)
         scenes = parts(script['text'])
         if not scenes or len(scenes) > 200:
@@ -201,6 +203,7 @@ class Canvas:
                     'images':[None]*9,'audios':[None]*3,'videos':[None],
                     'api':{'workflowId':TEXT_WORKFLOW,'hostId':'host-self','duration':5,'megapixels':.4,'aspectRatio':'16:9 (Widescreen)'}})
                 added += 1
+            link_script_drafts(project, self, user_id)
             project['updatedAt'] = int(time.time()*1000)
             store['activeId'] = project['id']
             db.execute("INSERT INTO canvas_files VALUES(?,'canvas',?,?) ON CONFLICT(user_id,name) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",

@@ -39,7 +39,12 @@ def style_for(project):
 def director_prompt(style):
     source=(Path(__file__).parent/'story_skills'/DIRECTOR_ID/'references/director-source.txt').read_text(encoding='utf-8-sig').replace('\\r\\n','\n')
     source=re.sub(r'^画风：.*', '画风：'+style['prompt']+'。不要背景音乐，不得修改删减剧情',source,count=1)
-    return source+'\n应用约束：资产只能引用提供清单中的别名，不新增剧情人物。未提供媒体的外观描述属于文字设定，不得声称已经观察附件。只输出JSONL。'
+    return source+(
+        '\n应用约束：根据剧本写成可拍摄的镜头，不要直接复制剧本段落。'
+        '镜头中的已知人物、场景和道具使用资产清单的 @alias，在主体定义和画面描述中引用。'
+        '资产只有文字描述或未附实际媒体时，不要编造 Picture 编号或声称看过附件。'
+        '资产行必须在卡片前，卡片只输出六段提示词的 JSONL。'
+    )
 
 
 def aliases(project):
@@ -63,6 +68,39 @@ def split_sections(prompt):
 def join_sections(values):return '\n\n'.join(key+':\n'+values[key] for key in SECTIONS)
 
 
+def asset_mentions(text, mapping, *, mark_names=False):
+    """Return normalized handles and the canonical names they reference."""
+    names = {name: name for name in mapping}
+    if mark_names:
+        candidates = {}
+        for name, item in mapping.items():
+            for display in [item['name'], *item.get('aliases', [])]:
+                candidates.setdefault(display.strip(), set()).add(name)
+        for display, targets in candidates.items():
+            if display and len(targets) == 1:
+                names.setdefault(display, next(iter(targets)))
+    patterns = []
+    for name in sorted(names, key=len, reverse=True):
+        suffix = r'(?![a-zA-Z0-9_])' if name[-1:].isascii() and name[-1:].isalnum() else ''
+        prefix = r'(?<![a-zA-Z0-9_@])' if name[:1].isascii() else r'(?<!@)'
+        bare = prefix if mark_names and len(name) > 1 else r'(?=@)'
+        patterns.append('(?:@|'+bare+')'+re.escape(name)+suffix)
+    if not patterns:
+        return text, []
+    # Preserve quoted dialogue while tagging visual references in prose.
+    quoted = r'“[^”\n]*”|「[^」\n]*」|"[^"\n]*"'
+    contract = re.compile('(?P<dialogue>'+quoted+')|(?P<asset>'+'|'.join(patterns)+')')
+    found = []
+    def replace(match):
+        if match['dialogue']:
+            return match[0]
+        canonical = names[match['asset'].removeprefix('@')]
+        if canonical not in found:
+            found.append(canonical)
+        return '@'+canonical
+    return contract.sub(replace,text), found
+
+
 def normalized_prompt(prompt,project):
     values=split_sections(prompt)
     detail=values['detailed_description'];detail=detail[detail.index('[Shot 1]'):]
@@ -72,7 +110,7 @@ def normalized_prompt(prompt,project):
 
 
 def parse_jsonl(text,project,limit):
-    mapping=aliases(project);rows=[];seen_cards=False;defined=set();shots=[]
+    mapping=aliases(project);rows=[];seen_cards=False;defined=set();shots=[];cards=[]
     for line in text.splitlines():
         if not line.strip():continue
         try:row=json.loads(line)
@@ -90,19 +128,39 @@ def parse_jsonl(text,project,limit):
         if set(row)!={'no','duration','prompt'} or type(row.get('no')) is not int or row['no']!=len(shots)+1 or type(row.get('duration')) is not int or not 1<=row['duration']<=15 or not isinstance(row.get('prompt'),str):
             raise HTTPException(502,'卡片编号须连续，时长须为1–15整数秒')
         used=[]
-        remainder=row['prompt']
-        for name,item in sorted(mapping.items(),key=lambda pair:-len(pair[0])):
-            pattern=r'@'+re.escape(name)+r'(?=$|[\s\W])'
-            if re.search(pattern,remainder):
-                if name not in defined:raise HTTPException(502,'卡片引用了未定义资产')
-                used.append(item['key']);remainder=re.sub(pattern,'',remainder)
-        if '@' in remainder:raise HTTPException(502,'卡片含未知资产引用')
-        if len(used)>9:raise HTTPException(502,'单镜头最多9项资产参考')
-        try:prompt=normalized_prompt(row['prompt'],project)
+        try:
+            sections=split_sections(row['prompt'])
+            for key,value in sections.items():
+                marked, referenced = asset_mentions(value,mapping,mark_names=key in SECTIONS[:4])
+                remainder = marked
+                for name in sorted(referenced,key=len,reverse=True):
+                    remainder = remainder.replace('@'+name,'')
+                if '@' in re.sub(r'“[^”\n]*”|「[^」\n]*」|"[^"\n]*"', '', remainder):
+                    raise HTTPException(422,'卡片含未知资产引用')
+                for name in referenced:
+                    if name not in used:
+                        used.append(name)
+                sections[key]=marked
+            _, defined_subjects = asset_mentions(sections['subject_definitions'], mapping)
+            additions = ['@'+name+' — '+mapping[name]['description'] for name in used
+                         if mapping[name]['kind']=='character' and name not in defined_subjects]
+            if additions:
+                original = sections['subject_definitions']
+                sections['subject_definitions'] = '\n'.join(([original] if original.upper()!='N/A' else [])+additions)
+            prompt=normalized_prompt(join_sections(sections),project)
         except HTTPException as error:raise HTTPException(502,error.detail) from None
-        shots.append({'title':'镜头'+str(row['no']),'prompt':prompt,'seconds':row['duration'],'asset_keys':used})
+        if len(used)>9:raise HTTPException(502,'单镜头最多9项资产参考')
+        for name in used:
+            if name not in defined:
+                spec=mapping[name]
+                rows.append({'type':'scene' if spec['kind']=='location' else spec['kind'],
+                             'name':name,'desc':spec['description']})
+                defined.add(name)
+        cards.append({**row,'prompt':prompt})
+        shots.append({'title':'镜头'+str(row['no']),'prompt':prompt,'seconds':row['duration'],
+                      'asset_keys':[mapping[name]['key'] for name in used]})
     if not shots or len(shots)>limit:raise HTTPException(502,'卡片数量为空或超过本批上限')
-    return rows,shots
+    return rows+cards,shots
 
 
 class StyleInput(BaseModel):
@@ -189,7 +247,8 @@ class Director:
         # them into model reference tags for this particular shot.
         for name,item in sorted(mapping.items(),key=lambda pair:-len(pair[0])):
             ordinal=next(i for i,a in enumerate(project.get('production_assets',[]),1) if a['key']==item['key'])
-            prompt=re.sub(r'@'+re.escape(name)+r'(?=$|[\s\W])','<Subject '+str(ordinal)+'>',prompt)
+            suffix = r'(?![a-zA-Z0-9_])' if name[-1:].isascii() and name[-1:].isalnum() else ''
+            prompt=re.sub(r'@'+re.escape(name)+suffix,'<Subject '+str(ordinal)+'>',prompt)
         if node and node.get('asset_keys') and re.search(r'(?m)^subject_definitions:',prompt):
             sections=split_sections(prompt);definitions=[];refs=node.get('images',[])
             for key in node['asset_keys']:

@@ -75,7 +75,7 @@ class AssetPipeline:
         self.canvas, self.story = runtime.canvas, app.state.story
 
     def extract(self, account, body):
-        from studio_story import AssetSave
+        from studio_story import AssetSave, link_script_drafts
         from studio_director import style_for
         script = self.canvas.script(account['id'], body.script_id)
         project = self.canvas.project(account['id'], body.project_id) if body.project_id else None
@@ -125,6 +125,7 @@ class AssetPipeline:
             current['asset_skill'] = SKILL_ID
             current['asset_extraction'] = {'script_id': script['id'], 'source': body.source,
                     'script_sha256': hashlib.sha256(text.encode()).hexdigest(), 'style': style, 'at': time.time()}
+            link_script_drafts(current, self.canvas, account['id'])
         return {'project': self.story.mutate(account['id'], project['id'], merge)}
 
     def create_project(self, user_id, body):

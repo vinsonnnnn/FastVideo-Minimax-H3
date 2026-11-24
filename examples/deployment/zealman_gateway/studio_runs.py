@@ -38,7 +38,7 @@ class Runs:
         return {key:row[key] for key in ('id','project_id','status','stage','created_at','updated_at')}|{'state':state}
 
     def create(self,user,body):
-        from studio_story import ModelChoice
+        from studio_story import ModelChoice, is_script_draft
         from studio_director import STYLES
         if bool(body.project_id)==bool(body.novel_id):raise HTTPException(422,'请选择现有项目或小说作为制作来源')
         if body.style_id not in {s['id'] for s in self.app.state.creative_library.styles(user['id'])} and body.style_id!='custom':raise HTTPException(422,'请选择有效风格')
@@ -46,7 +46,9 @@ class Runs:
             project=self.runtime.canvas.project(user['id'],body.project_id)
             if body.style_id=='custom' and project.get('visual_style',{}).get('id')!='custom':raise HTTPException(422,'请先保存项目自定义风格')
             if not project.get('script_id'):raise HTTPException(422,'项目需先关联剧本')
-            if not project.get('production_assets') or not project.get('storyboard_ready'):self.app.state.story.model(ModelChoice())
+            if (not project.get('production_assets') or not project.get('storyboard_ready')
+                    or any(is_script_draft(node) for node in project['nodes'])):
+                self.app.state.story.model(ModelChoice())
         else:
             self.app.state.story.services['get_novel'](body.novel_id);self.app.state.story.model(ModelChoice())
         raw=json.dumps(body.model_dump(),sort_keys=True,ensure_ascii=False)
@@ -69,7 +71,7 @@ class Runs:
 
     def tick(self,identifier):
         from studio_accounts import CURRENT_USER,Generation
-        from studio_story import AssetPlan,AssetImageJobs,StoryboardPlan,ModelChoice
+        from studio_story import AssetPlan,AssetImageJobs,StoryboardPlan,ModelChoice,is_script_draft
         from studio_director import STYLES,ContinuityInput
         if not self.lock.acquire(blocking=False):return
         try:
@@ -113,7 +115,11 @@ class Runs:
                     if any(r['status'] in ('failed','cancelled','review') for r in rows):raise HTTPException(409,'资产任务失败或需核对，请在资产图/任务模块处理后继续')
                     self.save(identifier,state,'assets');return
                 if stage=='storyboard':
-                    if not project.get('storyboard_ready'):
+                    shots = [node for node in project['nodes'] if node.get('type') == 'api']
+                    raw = sum(is_script_draft(node) for node in shots)
+                    if 0 < raw < len(shots):
+                        raise HTTPException(409,'当前分镜含手工编辑和原文草稿，请先在分镜页处理原文草稿')
+                    if not project.get('storyboard_ready') or raw:
                         project=self.app.state.production_actions['storyboard'](user,StoryboardPlan(project_id=project['id'],shot_count=body.shot_count,seconds=body.seconds,skill_id='h3-storyboard-director'))['project']
                     self.save(identifier,state,'video','done' if body.stop_after=='storyboard' else 'waiting');return
                 if stage=='video':
