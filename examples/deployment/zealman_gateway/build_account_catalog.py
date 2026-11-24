@@ -29,7 +29,7 @@ def build(plans):
         for key, enabled in config['enabledParams'].items():
             if not enabled:
                 continue
-            node, field = key.split(':', 1)
+            node, field = key.rsplit(':', 1)
             alias = config.get('apiNames', {}).get(key, field)
             if field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
                 inputs[alias] = None

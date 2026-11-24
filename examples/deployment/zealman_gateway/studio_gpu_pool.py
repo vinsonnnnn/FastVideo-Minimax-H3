@@ -136,7 +136,7 @@ class Fleet:
     @staticmethod
     def aliases(plan):
         config = plan['workflow_template']['_api_config']
-        return {config.get('apiNames', {}).get(k, k.split(':', 1)[1])
+        return {config.get('apiNames', {}).get(k, k.rsplit(':', 1)[1])
                 for k, on in config['enabledParams'].items() if on}
 
     def validate(self, body):
@@ -406,7 +406,7 @@ class Fleet:
         for key, on in config['enabledParams'].items():
             if not on:
                 continue
-            number, field = key.split(':', 1)
+            number, field = key.rsplit(':', 1)
             alias = config.get('apiNames', {}).get(key, field)
             value = payload['input_values'].get(alias, values.get(alias))
             if field.startswith('ref_image_') or field in ('image', 'image_path'):
@@ -423,7 +423,7 @@ class Fleet:
             # hidden LoadImage slot. Copy that material to the selected node too.
             source_plan = next(p for p in self.runtime.catalog if p['id'] == job['workflow'])
             for key in source_plan.get('image_slots', []):
-                number, field = key.split(':', 1)
+                number, field = key.rsplit(':', 1)
                 value = payload['workflow_template'][number]['inputs'][field]
                 if value:
                     first = self.upload_reference(job['user_id'], value, node)
@@ -432,7 +432,7 @@ class Fleet:
             if not config['enabledParams'].get(key):
                 if not first:
                     raise HTTPException(422, '图像工作流缺少参考素材')
-                number, field = key.split(':', 1)
+                number, field = key.rsplit(':', 1)
                 target[number]['inputs'][field] = first
                 config.setdefault('formValues', {})[key] = first
         return {'workflow_id': plan.get('submit_workflow_id', plan['id']), 'workflow_template': target,

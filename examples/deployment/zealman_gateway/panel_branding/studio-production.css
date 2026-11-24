@@ -13,3 +13,17 @@
 .pd-shot-media .pd-reference{width:130px}
 .lc-save-status{font-size:11px;color:#b7dac8;white-space:nowrap}
 .lc-draft-recovery .cv-board,.lc-draft-recovery .cv-cast{pointer-events:none;opacity:.65}
+
+.pd-shot-settings{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));gap:10px}
+.pd-shot-settings label{min-width:0}
+.pd-shot-settings input,.pd-shot-settings select{width:100%}
+.pd-shot .pd-shot-media{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:6px}
+.pd-shot .pd-reference{width:auto;min-width:0}
+.pd-shot .pd-reference img,.pd-shot .pd-img-fallback{height:72px;object-fit:cover}
+.pd-shot .pd-reference{margin:0;min-height:0}
+.pd-shot .pd-reference>div{display:flex;flex-wrap:wrap;gap:2px}
+.pd-shot .pd-reference>div button{padding:2px 3px}
+.pd-empty-reference>button{display:block;width:100%;min-height:72px;background:#102019;border:1px dashed #3c5447;border-radius:6px;color:#bdd8cc;cursor:pointer}
+.pd-empty-reference>button:hover{background:#23382b}
+@media(max-width:1000px){.pd-shot .pd-shot-media{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}}
+@media(max-width:640px){.pd-shot-settings{grid-template-columns:repeat(2,minmax(0,1fr))}.pd-shot-settings label:first-child{grid-column:1/-1}}

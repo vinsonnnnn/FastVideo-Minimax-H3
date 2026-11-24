@@ -155,13 +155,17 @@ def test_time_selection_uses_real_video_precise_frame_cache_and_blocks_future(en
 
 
 def test_image_workflow_list_excludes_tools_without_prompt_and_maps_multi_inputs(env):
-    one,two,studio,_=env;runtime=studio.app.state.account_runtime;accounts=studio.app.state.accounts;user=one.get('/accounts/me').json()['user']
+    one,two,studio,monkeypatch=env;runtime=studio.app.state.account_runtime;accounts=studio.app.state.accounts;user=one.get('/accounts/me').json()['user']
     tool=plan('IMAGE-TOOL');tool['workflow_template']['_api_config']['enabledParams']['1:prompt']=False;runtime.catalog.append(tool)
     assert 'IMAGE-TOOL' not in {w['id'] for w in one.get('/production/image-workflows').json()['items']}
     multi=plan('IMAGE-MULTI',False,True);cfg=multi['workflow_template']['_api_config']
     for n in (1,2):cfg['enabledParams']['1:ref_image_'+str(n)]=False
     multi['workflow_template']['2']={'class_type':'OptionalImage','inputs':{'image':'','enabled':True}}
     cfg['enabledParams'].update({'2:image':True,'2:enabled':True});cfg['apiNames'].update({'2:image':'second_image','2:enabled':'second_enabled'})
+    multi['workflow_template']['6:3']={'class_type':'Seed','inputs':{'seed':123}}
+    cfg['enabledParams']['6:3:seed']=True
+    cfg['apiNames']['6:3:seed']='nested_seed'
+    multi['input_values']['nested_seed']=123
     runtime.catalog.append(multi)
     with accounts.transaction() as db:
         for n,path in enumerate(['first.png','second.png']):db.execute("INSERT INTO media VALUES(?,?,?,'input',NULL)",(str(n)*32,user['id'],path))
@@ -169,6 +173,15 @@ def test_image_workflow_list_excludes_tools_without_prompt_and_maps_multi_inputs
     payload,_=runtime.prepare(body,user)
     assert payload['input_values']['ref_image_0']=='first.png' and payload['input_values']['second_image']=='second.png'
     assert payload['workflow_template']['2']['inputs']['enabled'] is True
+    assert isinstance(payload['workflow_template']['6:3']['inputs']['seed'],int)
+    monkeypatch.setattr(runtime.fleet,'upload_reference',lambda owner,value,node:value)
+    bound = runtime.fleet.bind_payload(runtime.fleet.nodes()[0], {
+        'payload':json.dumps(payload), 'user_id':user['id'], 'workflow':'IMAGE-MULTI', 'seconds':0})
+    assert bound['workflow_template']['6:3']['inputs']['seed'] == payload['input_values']['nested_seed']
+    assert bound['input_values']['second_image']=='second.png'
+    overflow = one.post('/accounts/jobs', json={**body.model_dump(), 'images':['first.png','second.png','extra.png']})
+    assert overflow.status_code == 422
+    assert '最多支持 2 张参考图' in overflow.json()['detail']
     payload,_=runtime.prepare(body.model_copy(update={'images':['first.png']}),user)
     assert payload['input_values']['second_image']=='' and payload['workflow_template']['2']['inputs']['enabled'] is False
 

@@ -39,7 +39,7 @@ def image_bindings(plan):
     config = plan['workflow_template']['_api_config']
     slots = {}
     for key, on in config.get('enabledParams', {}).items():
-        field = key.split(':', 1)[1]
+        field = key.rsplit(':', 1)[1]
         if not on or 'image' not in field:
             continue
         alias = config.get('apiNames', {}).get(key, field)
@@ -56,7 +56,7 @@ def image_capacity(plan):
 
 
 def accepts_prompt(plan):
-    return any(on and key.split(':', 1)[1] in ('prompt', 'text', 'positive')
+    return any(on and key.rsplit(':', 1)[1] in ('prompt', 'text', 'positive')
                for key, on in plan['workflow_template']['_api_config'].get('enabledParams', {}).items())
 
 

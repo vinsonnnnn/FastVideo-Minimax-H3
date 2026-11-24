@@ -303,7 +303,7 @@ def video_dimensions(aspect_ratio, megapixels):
 
 
 def video_qualities(plan):
-    fields = {key.split(':', 1)[1] for key, enabled in plan['workflow_template']['_api_config']['enabledParams'].items() if enabled}
+    fields = {key.rsplit(':', 1)[1] for key, enabled in plan['workflow_template']['_api_config']['enabledParams'].items() if enabled}
     if {'aspect_ratio', 'megapixels'} <= fields or plan['id'].startswith('API-U03'):
         return VIDEO_QUALITIES
     return ()
@@ -350,6 +350,11 @@ class Runtime:
         dependency=None
         if hasattr(self,'director'):body,dependency=self.director.submission(body,user,plan)
         requested_images = body.images or ([body.image] if body.image else [])
+        if not plan.get('duration_key') and requested_images:
+            from studio_asset_pipeline import image_capacity
+            limit = image_capacity(plan)
+            if any(requested_images[limit:]):
+                raise HTTPException(422, f'所选生图工作流最多支持 {limit} 张参考图')
         if hasattr(self, 'canvas'):
             self.canvas.validate_context(user['id'], body.model_dump())
             resolved_images=[self.reference_value(user['id'], value) for value in requested_images]
@@ -367,7 +372,7 @@ class Runtime:
         for key, enabled in config.get('enabledParams', {}).items():
             if not enabled:
                 continue
-            node, field = key.split(':', 1)
+            node, field = key.rsplit(':', 1)
             alias = config.get('apiNames', {}).get(key, field)
             value = values.get(alias, config.get('formValues', {}).get(key))
             if field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
@@ -411,12 +416,12 @@ class Runtime:
                 raise HTTPException(422, '此工作流需要参考图，请先上传')
             if not self.fleet.configured and not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], resolved_images[0])):
                 raise HTTPException(403, '参考图不属于当前账号')
-            node, field = key.split(':', 1)
+            node, field = key.rsplit(':', 1)
             template[node]['inputs'][field] = resolved_images[0]
             config.setdefault('formValues', {})[key] = resolved_images[0]
         duration = plan.get('duration_key')
         if duration:
-            node, field = duration.split(':', 1)
+            node, field = duration.rsplit(':', 1)
             value = str(body.seconds) if isinstance(template[node]['inputs'][field], str) else body.seconds
             template[node]['inputs'][field] = value
             config['formValues'][duration] = value
@@ -742,7 +747,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
             for key, enabled in config['enabledParams'].items():
                 if not enabled:
                     continue
-                field = key.split(':', 1)[1]
+                field = key.rsplit(':', 1)[1]
                 alias = config.get('apiNames', {}).get(key, key)
                 if alias not in values:
                     continue

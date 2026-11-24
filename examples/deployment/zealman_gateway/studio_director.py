@@ -139,26 +139,41 @@ class Director:
         result=self.app.state.story.mutate(account['id'],project['id'],stamp)
         return {'project':result}
 
-    def save_continuity(self,user_id,project_id,node_id,body,expected_revision=None):
+    def update_continuity(self, user_id, project, index, body):
+        nodes = project['nodes']
+        node = nodes[index]
+        source = body.source_node_id or (nodes[index-1]['id'] if index else None)
+        refs = node.get('images', [])
+        anchor = node.get('continuity_frame') or {}
+        if body.enabled and body.frame == 'upload':
+            if not body.reference_asset_id:
+                raise HTTPException(422, '请上传或选择参考图片')
+            self.canvas.asset(user_id, body.reference_asset_id)
+        if body.enabled and body.frame != 'upload' and not any(n['id']==source for n in nodes[:index]):
+            raise HTTPException(422, '接续来源必须在当前镜头之前，请关闭接续或重新选帧')
+        if body.enabled and body.source_job_id:
+            rows = self.accounts.rows("SELECT context_json FROM jobs WHERE id=? AND user_id=? AND status='done' AND seconds>0",
+                                      (body.source_job_id, user_id))
+            context = json.loads(rows[0]['context_json']) if rows else {}
+            if context.get('project_id') != project['id'] or context.get('scene_id') != source:
+                raise HTTPException(422, '参考视频与来源镜头不匹配')
+        has_ninth = len(refs)>8 and refs[8]
+        if body.enabled and has_ninth and refs[8].get('id') != anchor.get('asset_id'):
+            raise HTTPException(422, '图9已存有普通参考图，请移到其他槽位再启用接续')
+        saved = {**body.model_dump(), 'source_node_id':source}
+        if saved != node.get('continuity'):
+            node.pop('continuity_frame', None)
+            if has_ninth and refs[8].get('id') == anchor.get('asset_id'):
+                refs[8] = None
+        node['continuity'] = saved
+
+    def save_continuity(self, user_id, project_id, node_id, body, expected_revision=None):
         def edit(project):
-            nodes=project['nodes'];index=next((i for i,n in enumerate(nodes) if n['id']==node_id),None)
-            if index is None:raise HTTPException(404,'镜头不存在')
-            source=body.source_node_id or (nodes[index-1]['id'] if index else None)
-            if body.frame=='upload':
-                if not body.reference_asset_id:raise HTTPException(422,'请上传或选择参考图片')
-                self.canvas.asset(user_id,body.reference_asset_id)
-            if body.enabled and body.frame!='upload' and not any(n['id']==source for n in nodes[:index]):raise HTTPException(422,'接续来源必须是当前镜头之前的镜头，不能循环依赖')
-            if body.source_job_id:
-                rows=self.accounts.rows("SELECT context_json FROM jobs WHERE id=? AND user_id=? AND status='done' AND seconds>0",(body.source_job_id,user_id))
-                context=json.loads(rows[0]['context_json']) if rows else {}
-                if context.get('project_id')!=project_id or context.get('scene_id')!=source:raise HTTPException(422,'参考视频与来源镜头不匹配')
-            saved={**body.model_dump(),'source_node_id':source}
-            if saved!=nodes[index].get('continuity'):
-                previous=nodes[index].pop('continuity_frame',{})
-                refs=nodes[index].get('images',[])
-                if len(refs)>8 and refs[8] and refs[8].get('id')==previous.get('asset_id'):refs[8]=None
-            nodes[index]['continuity']=saved
-        return self.app.state.story.mutate(user_id,project_id,edit,expected_revision)
+            index = next((i for i,n in enumerate(project['nodes']) if n['id']==node_id), None)
+            if index is None:
+                raise HTTPException(404, '镜头不存在')
+            self.update_continuity(user_id, project, index, body)
+        return self.app.state.story.mutate(user_id, project_id, edit, expected_revision)
 
     def submission(self,body,user,plan):
         if not body.project_id:return body,None
@@ -290,23 +305,23 @@ class Director:
             reference=self.runtime.reference_value(job['user_id'],'asset_'+asset['id']+'.png')
             config=payload['workflow_template']['_api_config'];slot=None
             for key,on in config['enabledParams'].items():
-                if on and config.get('apiNames',{}).get(key,key.split(':',1)[1])=='ref_image_8':slot=key;break
+                if on and config.get('apiNames',{}).get(key,key.rsplit(':',1)[1])=='ref_image_8':slot=key;break
             if not slot:raise HTTPException(422,'此工作流未开放第9参考图槽，不能接续')
-            node,field=slot.split(':',1);payload['workflow_template'][node]['inputs'][field]=reference
+            node,field=slot.rsplit(':',1);payload['workflow_template'][node]['inputs'][field]=reference
             config.setdefault('formValues',{})[slot]=reference;payload['input_values']['ref_image_8']=reference
             for key,on in config['enabledParams'].items():
-                if on and key.split(':',1)[1] in ('prompt','text','positive'):
-                    alias=config.get('apiNames',{}).get(key,key.split(':',1)[1]);prompt=payload['input_values'][alias]
+                if on and key.rsplit(':',1)[1] in ('prompt','text','positive'):
+                    alias=config.get('apiNames',{}).get(key,key.rsplit(':',1)[1]);prompt=payload['input_values'][alias]
                     note='The shot begins from <Picture 9>, using the preceding shot reference frame for composition, gaze, wardrobe and lighting continuity.'
                     if 'detailed_description:' in prompt:prompt=prompt.replace('detailed_description:','detailed_description:\n'+note,1)
                     else:prompt+='\n'+note
-                    payload['input_values'][alias]=prompt;payload['workflow_template'][key.split(':',1)[0]]['inputs'][key.split(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
+                    payload['input_values'][alias]=prompt;payload['workflow_template'][key.rsplit(':',1)[0]]['inputs'][key.rsplit(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
             if 'subject_definitions:' in payload['input_values'].get('prompt',''):
                 prompt=payload['input_values']['prompt'].replace('summary:', '<Picture 9> is the preceding shot composition anchor.\n\nsummary:',1)
                 payload['input_values']['prompt']=prompt
                 for key,on in config['enabledParams'].items():
-                    if on and key.split(':',1)[1] in ('prompt','text','positive'):
-                        payload['workflow_template'][key.split(':',1)[0]]['inputs'][key.split(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
+                    if on and key.rsplit(':',1)[1] in ('prompt','text','positive'):
+                        payload['workflow_template'][key.rsplit(':',1)[0]]['inputs'][key.rsplit(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
             payload.pop('_lichtv_dependency')
             def record(project):
                 target=next(n for n in project['nodes'] if n['id']==dep['node_id'])

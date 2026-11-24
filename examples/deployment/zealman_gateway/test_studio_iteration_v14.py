@@ -80,3 +80,26 @@ def test_api_application_is_owned_and_requires_software_admin_review(env):
     assert client.put('/developer/review/'+identifier,json={'approved':True,'quota':100},headers={'X-LichTV-CSRF':csrf}).status_code == 200
     application = owner.get('/developer/applications').json()['items'][0]
     assert (application['status'],application['quota']) == ('approved',100)
+
+
+def test_shot_card_settings_and_continuity_save_atomically(env):
+    owner, _, _, _ = env
+    _, project = project_for(owner)
+    endpoint = f"/production/projects/{project['id']}/shots"
+    first, second = project['nodes']
+    first_edit = {'id':first['id'], 'title':'已保存标题', 'prompt':'继续吃饭', 'seconds':6,
+                  'ratio':'9:16 (Portrait Widescreen)', 'quality':0.9, 'workflow':first['api']['workflowId']}
+    second_edit = {'id':second['id'], 'prompt':'进入厨房', 'continuity':{'enabled':True,'frame':'last'}}
+    response = owner.put(endpoint, json={'shots':[first_edit, second_edit]})
+    assert response.status_code == 200, response.text
+    saved_first, saved_second = response.json()['project']['nodes']
+    assert saved_first['api']['duration'] == 6
+    assert saved_first['api']['aspectRatio'] == '9:16 (Portrait Widescreen)'
+    assert saved_first['api']['megapixels'] == 0.9
+    assert saved_second['continuity']['source_node_id'] == first['id']
+
+    invalid = owner.put(endpoint, json={'shots':[second_edit, {**first_edit, 'title':'不可写入'}]})
+    assert invalid.status_code == 422
+    canvas = owner.get('/gateway/api/h3-canvas').json()['files']['canvas']['projects'][0]
+    assert [node['id'] for node in canvas['nodes']] == [first['id'], second['id']]
+    assert canvas['nodes'][0]['title'] == '已保存标题'

@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from studio_canvas import REFERENCE_WORKFLOW, TEXT_WORKFLOW
+from studio_director import ContinuityInput
 
 SKILL_ID='family-drama-expressive-script'
 SKILL_ROOT=Path(__file__).parent/'story_skills'/SKILL_ID
@@ -92,6 +93,10 @@ class ShotSpec(BaseModel):
     prompt:str=Field(default='',max_length=18000)
     seconds:int=Field(default=5,ge=1,le=15)
     asset_keys:list[str]=Field(default_factory=list,max_length=9)
+    workflow: str | None = None
+    ratio: str | None = None
+    quality: float | None = Field(default=None, ge=0.15, le=2)
+    continuity: ContinuityInput | None = None
 
 
 class ShotVideo(BaseModel):
@@ -119,7 +124,8 @@ class BindAsset(BaseModel):
 def add_reference(node,asset):
     refs=node.setdefault('images',[None]*9)
     if any(item and item.get('id')==asset['id'] for item in refs):return
-    index=next((index for index,item in enumerate(refs[:9]) if not item),None)
+    limit = 8 if node.get('continuity', {}).get('enabled') else 9
+    index=next((index for index,item in enumerate(refs[:limit]) if not item),None)
     if index is None:return
     refs[index]={'id':asset['id'],'path':'/studio-api/canvas/assets/'+asset['id']+'/content','name':asset['name']}
     if node.get('api',{}).get('workflowId','').startswith('API-U03'):
@@ -129,7 +135,9 @@ def add_reference(node,asset):
 def sync_references(node,specs,canvas,user_id):
     old=node.get('production_refs',{})
     old_ids=set(old.values())
-    anchor=node.get('continuity_frame',{}) if node.get('continuity',{}).get('enabled') else {}
+    continuity_enabled = node.get('continuity', {}).get('enabled')
+    anchor=(node.get('continuity_frame') or {}) if continuity_enabled else {}
+    limit = 8 if continuity_enabled else 9
     refs = (list(node.get('images', [])) + [None]*9)[:9]
     prior_slots = {image.get('id'): index for index, image in enumerate(refs) if image}
     node['images'] = [image if image and image.get('id') not in old_ids and image.get('id') != anchor.get('asset_id') else None for image in refs]
@@ -144,7 +152,7 @@ def sync_references(node,specs,canvas,user_id):
         asset=canvas.asset(user_id,image_id)
         was_text=node.get('api',{}).get('workflowId','').startswith('API-U03')
         slot = prior_slots.get(old.get(key))
-        if slot is not None and not node['images'][slot] and not any(i and i.get('id') == image_id for i in node['images']):
+        if slot is not None and slot < limit and not node['images'][slot] and not any(i and i.get('id') == image_id for i in node['images']):
             node['images'][slot] = {'id':image_id,'path':canvas.public_asset(asset)['url'],'name':asset['name']}
             if was_text:node['api']['workflowId']=REFERENCE_WORKFLOW
         else:
@@ -210,6 +218,8 @@ class Story:
         return self.mutate(user_id,project_id,edit)
 
     def save_shots(self,user_id,project_id,shots,new_plan=False):
+        from studio_accounts import VIDEO_RATIOS, video_qualities
+        plans = {p['id']:p for p in self.runtime.catalog if p.get('duration_key')}
         if new_plan and any(not shot.prompt.strip() for shot in shots):raise HTTPException(502,'模型返回空镜头描述，原分镜已保留')
         def edit(project):
             if new_plan:
@@ -227,13 +237,33 @@ class Story:
                 old=previous.get(identifier,{})
                 api={**old.get('api',{}),'duration':shot.seconds,'hostId':'host-self'}
                 api.setdefault('workflowId',TEXT_WORKFLOW);api.setdefault('megapixels',.4);api.setdefault('aspectRatio','16:9 (Widescreen)')
+                if shot.workflow is not None:
+                    if shot.workflow not in plans:
+                        raise HTTPException(422, '请选择已开放的视频工作流')
+                    api['workflowId'] = shot.workflow
+                if shot.ratio is not None:
+                    if shot.ratio not in VIDEO_RATIOS:
+                        raise HTTPException(422, '请选择有效的镜头画幅')
+                    api['aspectRatio'] = shot.ratio
+                if shot.quality is not None:
+                    if api['workflowId'] not in plans or shot.quality not in video_qualities(plans[api['workflowId']]):
+                        raise HTTPException(422, '该工作流未开放此分辨率')
+                    api['megapixels'] = shot.quality
                 node={**old,'id':identifier,'type':'api','title':shot.title or f'镜头{index+1}','prompt':shot.prompt,
                       'asset_keys':list(dict.fromkeys(shot.asset_keys)),'api':api,'folderName':str(index+1),
                       'x':old.get('x',40+(index%2)*1220),'y':old.get('y',40+(index//2)*800),'status':old.get('status','idle'),
-                      'images':old.get('images',[None]*9),'audios':[None]*3,'videos':[None]}
-                sync_references(node,project.get('production_assets',[]),self.canvas,user_id)
+                      'images':old.get('images',[None]*9),'audios':old.get('audios',[None]*3),'videos':old.get('videos',[None])}
                 nodes.append(node)
             project.update(nodes=nodes,storyboard_ready=all(n['prompt'].strip() for n in nodes),apiMode='node')
+            for index, (shot, node) in enumerate(zip(shots, nodes, strict=True)):
+                continuity = shot.continuity
+                if continuity is None and node.get('continuity', {}).get('enabled'):
+                    continuity = ContinuityInput.model_validate(node['continuity'])
+                if continuity is not None:
+                    if continuity.frame in ('last','random') and not continuity.source_job_id:
+                        continuity = continuity.model_copy(update={'source_node_id':None})
+                    self.runtime.director.update_continuity(user_id, project, index, continuity)
+                sync_references(node,project.get('production_assets',[]),self.canvas,user_id)
         return self.mutate(user_id,project_id,edit)
 
     def videos(self,user_id,project_id):
@@ -350,6 +380,10 @@ def install(app,accounts,runtime,user):
             shot['images'] = refs
             if replacement and shot.get('api',{}).get('workflowId','').startswith('API-U03'):
                 shot['api']['workflowId'] = REFERENCE_WORKFLOW
+                shot['production_auto_workflow'] = True
+            if not any(refs) and not shot.get('continuity',{}).get('enabled') and shot.get('production_auto_workflow'):
+                if shot['api']['workflowId'] == REFERENCE_WORKFLOW:
+                    shot['api']['workflowId'] = TEXT_WORKFLOW
         return {'project':story.mutate(user_id,project_id,edit)}
 
     @app.post('/production/projects/{project_id}/shots/{shot_id}/video')
