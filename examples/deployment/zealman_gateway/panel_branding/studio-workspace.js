@@ -207,9 +207,8 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function modelDialog(kind){
-    let group=state.defaults[kind]?.provider_id||(kind==='image'?'comfyui':state.providers.find(p=>p.kind===kind)?.id);
-    let choice=state.defaults[kind]?.model||'';
-    const dialog=modal(kind==='image'?'选择默认图片模型':'选择文本模型',`<div class="ws-model-dialog"></div>`);
+    let group, choice;
+    const dialog=modal(kind==='image'?'选择默认图片模型':'选择文本模型',`<div class="ws-model-dialog"><p role="status">正在读取模型列表…</p></div>`);
     dialog.classList.add('ws-model-modal');dialog.querySelector('form').addEventListener('submit',event=>event.preventDefault());
     const container=dialog.querySelector('.ws-model-dialog');
     function paint(){
@@ -227,7 +226,19 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       if(remove)remove.onclick=async()=>{if(!confirm('删除此API分组和保存的密钥？'))return;await request('/providers/'+group,{method:'DELETE'});await load();group=kind==='image'?'comfyui':null;choice='';paint();};
       container.querySelector('[data-confirm-model]').onclick=async()=>{try{await request('/defaults',json('PUT',{kind,provider_id:group,model:choice}));if(kind==='image'){state.providerId=group;state.model=choice;state.imageMode=group==='comfyui'?'local':'api';if(group==='comfyui')state.workflow=state.workflows.find(w=>w.id===choice);}await load();dialog.close();toast('默认模型已保存');}catch(error){toast(error.message);}};
     }
-    paint();
+    const requests=[request('/library')];
+    if(kind==='image')requests.push(request('/production/image-workflows'));
+    Promise.all(requests).then(([library,workflows])=>{
+      if(!dialog.open)return;
+      state.providers=library.providers;
+      state.defaults=library.defaults;
+      if(workflows)state.workflows=workflows.items;
+      group=state.defaults[kind]?.provider_id||(kind==='image'?'comfyui':state.providers.find(p=>p.kind===kind)?.id);
+      choice=state.defaults[kind]?.model||'';
+      paint();
+    }).catch(error=>{
+      if(dialog.open)container.textContent='无法读取模型列表，请关闭后重试。'+error.message;
+    });
   }
   function providerDialog(kind){
     const dialog=modal('添加'+(kind==='image'?'图像':'文本')+'API分组',`<p class="ws-dialog-intro">接口需兼容 ${kind==='image'?'images/generations':'chat/completions'}。填写供应商实际提供的地址和模型ID。</p><label class="ws-label">分组名称<input name="name" required maxlength="60" placeholder="例如：我的图像API"></label><label class="ws-label">API基础地址<input name="base_url" type="url" required placeholder="https://供应商域名/v1"></label><label class="ws-label">API Key<input name="api_key" type="password" autocomplete="new-password" placeholder="仅保存在服务端，不在列表中返回"></label><label class="ws-label">模型ID（每行一个）<textarea name="models" rows="3" placeholder="填写你有权限使用的模型ID，或保存后拉取列表"></textarea></label><footer><button type="submit" class="ws-button ws-primary">保存API分组</button></footer>`,async form=>{

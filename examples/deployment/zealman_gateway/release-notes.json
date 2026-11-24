@@ -2,6 +2,21 @@
   "product": "LichTV",
   "releases": [
     {
+      "version": "1.5.2",
+      "date": "2026-11-24",
+      "status": "released",
+      "title": "模型选择列表加载",
+      "added": [],
+      "fixed": [
+        "模型选择弹窗每次打开时刷新模型配置。加载期间显示状态，读取失败显示提示。"
+      ],
+      "validation": [
+        "通过 JavaScript 语法检查和浏览器模型选择验收。"
+      ],
+      "deployment": "发布至现有 LichTV 公网 IP 入口。",
+      "limitations": []
+    },
+    {
       "version": "1.5.1",
       "date": "2026-11-24",
       "status": "released",
