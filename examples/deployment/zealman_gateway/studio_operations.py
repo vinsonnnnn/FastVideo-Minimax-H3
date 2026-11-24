@@ -2,6 +2,7 @@
 import json
 import time
 import urllib.parse
+from typing import Literal
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
@@ -9,7 +10,7 @@ from pydantic import BaseModel, Field
 
 TEXT_PRESETS = {
     'platform-deepseek': ('DeepSeek', 'https://api.deepseek.com', 'deepseek-flash'),
-    'platform-kimi': ('Kimi', 'https://api.moonshot.cn/v1', 'kimi-k2.5'),
+    'platform-kimi': ('Kimi', 'https://api.moonshot.cn/v1', 'kimi-k3.1-pro'),
 }
 
 
@@ -17,6 +18,10 @@ class TextPresetInput(BaseModel):
     model: str = Field(min_length=1,max_length=150,pattern=r'^[a-zA-Z0-9_.-]+$')
     api_key: str = Field(default='',max_length=2000)
     clear: bool = False
+
+
+class TextPresetDefault(BaseModel):
+    provider_id: Literal['platform-deepseek', 'platform-kimi']
 
 
 class SoftwareInput(BaseModel):
@@ -46,7 +51,9 @@ class Operations:
     def presets(self, configured_only=True):
         data=self.preset_config()
         result=[]
-        for identifier,(name,base_url,default_model) in TEXT_PRESETS.items():
+        preferred = data.get('default_provider')
+        for identifier in sorted(TEXT_PRESETS, key=lambda item: item != preferred):
+            name,base_url,default_model = TEXT_PRESETS[identifier]
             value=data.get(identifier,{})
             key=value.get('api_key','')
             if key or not configured_only:
@@ -77,6 +84,18 @@ class Operations:
             db.execute('INSERT OR REPLACE INTO software_settings VALUES(2,?)',(json.dumps(current),))
             db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',
                        (user['id'],'更新 '+TEXT_PRESETS[identifier][0]+' 文本模型配置',time.time()))
+
+    def set_default_preset(self, user, identifier):
+        self.authorize(user)
+        with self.accounts.transaction() as db:
+            row = db.execute('SELECT payload FROM software_settings WHERE id=2').fetchone()
+            current = json.loads(row['payload']) if row else {}
+            if not current.get(identifier,{}).get('api_key'):
+                raise HTTPException(422, '请先为该模型配置密钥')
+            current['default_provider'] = identifier
+            db.execute('UPDATE software_settings SET payload=? WHERE id=2', (json.dumps(current),))
+            db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',
+                       (user['id'],'设置文本预设默认模型 '+TEXT_PRESETS[identifier][0],time.time()))
 
     def authorize(self,user):
         if user['role'] not in ('admin','software_admin'):raise HTTPException(403,'需要软件管理权限')
@@ -122,6 +141,11 @@ def install(app,accounts,runtime,user):
     @app.put('/software/text-presets/{identifier}')
     def save_preset(identifier: str,body: TextPresetInput,request: Request):
         ops.save_preset(user(request),identifier,body)
+        return {'success':True}
+
+    @app.put('/software/text-preset-default')
+    def preset_default(body: TextPresetDefault, request: Request):
+        ops.set_default_preset(user(request), body.provider_id)
         return {'success':True}
 
     @app.put('/software/admin')

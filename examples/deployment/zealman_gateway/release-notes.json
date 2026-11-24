@@ -2,6 +2,28 @@
   "product": "LichTV",
   "releases": [
     {
+      "version": "1.5.3",
+      "date": "2026-11-24",
+      "status": "released",
+      "title": "画布接入平台文本模型",
+      "added": [
+        "批量生成板的「设置 → 语言模型」提供 Kimi 和 DeepSeek。镜头 Skill 优化走平台接口，支持文本及内嵌参考图。"
+      ],
+      "fixed": [
+        "更新 Kimi 预设模型到实际可用的 K3.1 Pro。旧的 Kimi 模型选择会随平台模型 ID 更新。",
+        "为供应商余额不足或模型不可用提供明确提示。"
+      ],
+      "validation": [
+        "136 项应用回归通过，隔离浏览器核对两个模型选项、服务端路由和文本回填。",
+        "Kimi K3.1 Pro 真机接口通过小说生成、小说改编和画布提示词测试。",
+        "Kimi 真机接口通过资产提取、分镜生成和画布合成参考图测试。"
+      ],
+      "deployment": "发布至现有 LichTV 公网 IP 入口，平台默认模型设为 Kimi。",
+      "limitations": [
+        "DeepSeek 返回 HTTP 402，需账户有可用余额才能验证生成。"
+      ]
+    },
+    {
       "version": "1.5.2",
       "date": "2026-11-24",
       "status": "released",

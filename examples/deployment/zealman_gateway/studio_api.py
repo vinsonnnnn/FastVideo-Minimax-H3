@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+from typing import Literal
 import re
 import shutil
 import socket
@@ -109,6 +110,11 @@ def remote_json(provider, suffix, payload=None):
                 raise HTTPException(502, 'API响应超过30MiB限制')
             return json.loads(raw)
     except urllib.error.HTTPError as error:
+        if provider.get('id') in ('platform-deepseek', 'platform-kimi'):
+            if error.code == 402:
+                raise HTTPException(502, f"{provider['name']} 账户可用余额不足（HTTP 402），请充值或切换模型") from None
+            if error.code == 404:
+                raise HTTPException(502, f"{provider['name']} 当前模型不可用（HTTP 404），请核对开放平台的模型权限") from None
         raise HTTPException(502, f'模型服务返回HTTP {error.code}，请检查地址、模型与密钥') from None
     except (OSError, ValueError):
         raise HTTPException(502, '模型服务连接或响应格式异常') from None
@@ -126,7 +132,11 @@ def library():
     shared=app.state.operations.models() if hasattr(app.state,'operations') else []
     providers=[*shared,*data['providers']]
     defaults=dict(data['defaults'])
-    if shared and not any(provider['id']==(defaults.get('text') or {}).get('provider_id') for provider in providers):
+    selected = defaults.get('text') or {}
+    selected_provider = next((item for item in providers if item['id'] == selected.get('provider_id')), None)
+    if selected_provider and selected_provider.get('shared') and selected.get('model') not in selected_provider['models']:
+        defaults['text'] = {**selected, 'model': selected_provider['models'][0]}
+    elif shared and not selected_provider:
         defaults['text']={'kind':'text','provider_id':shared[0]['id'],'model':shared[0]['models'][0]}
     return {'novels': [{key: value for key, value in item.items() if key != 'text'} for item in data['novels']],
             'scripts': data['scripts'], 'providers': [public_provider(item) for item in providers],
@@ -446,6 +456,57 @@ class AdaptInput(BaseModel):
     source_end: int | None = Field(default=None,ge=1)
     episodes: int = Field(default=1,ge=1,le=10)
     episode_seconds: int = Field(default=90,ge=15,le=300)
+
+
+class CanvasSkillPart(BaseModel):
+    type: Literal['text', 'image_url']
+    text: str | None = Field(default=None, max_length=64000)
+    image_url: dict[str, str] | None = None
+
+
+class CanvasSkillInput(BaseModel):
+    provider_id: Literal['platform-deepseek', 'platform-kimi']
+    instructions: str = Field(min_length=1, max_length=50000)
+    parts: list[CanvasSkillPart] = Field(min_length=1, max_length=24)
+
+
+@app.post('/canvas/text/optimize')
+def optimize_canvas_prompt(body: CanvasSkillInput):
+    from studio_accounts import CURRENT_USER
+    from studio_story import completion_text
+
+    actor = CURRENT_USER.get()
+    if not actor:
+        raise HTTPException(401, '请先登录')
+    provider = provider_by_id(body.provider_id)
+    model = provider['models'][0]
+    content = []
+    image_bytes = 0
+    for part in body.parts:
+        if part.type == 'text' and part.text and not part.image_url:
+            content.append({'type': 'text', 'text': part.text})
+        elif part.type == 'image_url' and part.image_url and not part.text:
+            image = part.image_url.get('url', '')
+            image_bytes += len(image)
+            if image_bytes > 8 * 1024 * 1024:
+                raise HTTPException(413, '参考图过大，请减少图片数量后重试')
+            if not re.fullmatch(r'data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}', image):
+                raise HTTPException(422, '画布参考图须为内嵌 JPEG、PNG 或 WebP')
+            content.append({'type': 'image_url', 'image_url': {'url': image}})
+        else:
+            raise HTTPException(422, '画布提示词内容格式不正确')
+    paragraphs = [part['text'] for part in content if part['type'] == 'text']
+    if not paragraphs or sum(map(len, paragraphs)) > 64000:
+        raise HTTPException(422, '画布提示词需要包含正文，文本最多 64000 字符')
+    app.state.accounts.limit('canvas-text:'+actor['id'], 20, 60)
+    response = remote_json(provider, '/chat/completions', {
+        'model': model, 'stream': False, 'max_tokens': 8000,
+        'messages': [
+            {'role': 'system', 'content': body.instructions},
+            {'role': 'user', 'content': content if image_bytes else '\n\n'.join(paragraphs)},
+        ],
+    })
+    return {'content': completion_text(response), 'model': model}
 
 
 @app.post('/adapt')

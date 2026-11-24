@@ -18,6 +18,54 @@ def presets():
     return reference
 
 
+def patch_canvas_text(source):
+    def replace_range(start, end, content):
+        nonlocal source
+        if source.count(start) != 1:
+            raise ValueError('Canvas text model integration changed: ' + start)
+        first = source.index(start)
+        last = source.index(end, first + len(start))
+        source = source[:first] + content + source[last:]
+
+    replace_range('Tl=[', 'const Gl=',
+                  'Tl=["platform-deepseek","platform-kimi"],Hl={'
+                  '"platform-deepseek":{channel:"平台",name:"DeepSeek",price:""},'
+                  '"platform-kimi":{channel:"平台",name:"Kimi",price:""}};'
+                  'function Vl(model){return model==="platform-deepseek"?model:"platform-kimi"}'
+                  'function Jl(model){return Hl[Vl(model)].name}')
+    replace_range('function Ql(){', 'const nu=', 'function Ql(){const config=x(Gl,{});'
+                  'return{model:Vl(config.model),systemPrompt:String(config.systemPrompt||""),skillVersion:Xl(config.skillVersion)}}')
+    source = source.replace('apiKey:We(e.apiKey||""),deepseekApiKey:We(e.deepseekApiKey||""),', '')
+    replace_range('function uu(e){', 'function gu(e){', '')
+    replace_range('async function bu(e){', 'const o=String(e.userPrompt',
+                  'async function bu(e){const n=Ql();')
+    source = source.replace('s?await tu():iu(n.skillVersion)', 's?await tu().catch(()=>iu("1102")):iu(n.skillVersion)')
+    source = source.replace('if(!n)throw new Error("skill-canvas.json 是空的")',
+                            'if(!n||n.startsWith("<"))throw new Error("线上 Skill 不可用")')
+    replace_range(',u=await async function(e,n,t,i,o=!0)', ';let d;try{',
+                  ',response=await fetch("/studio-api/canvas/text/optimize",{method:"POST",'
+                  'headers:{"Content-Type":"application/json"},body:JSON.stringify({provider_id:n.model,instructions:l,parts:r})}),'
+                  'u=await response.json();if(!response.ok)throw new Error(typeof u.detail==="string"?u.detail:"模型调用失败")')
+    source = source.replace('const n=Yl(b);if(!n)return X(eu(b.model),"warn"),void u();', '')
+    source = source.replace('apiKey:n,assets:o.map', 'assets:o.map')
+    source = source.replace(':Yl(b)?`${Jl(b.model)}', ':`${Jl(b.model)}').replace('`:eu(b.model),onClick', '`,onClick')
+    source = source.replace('label:"语言模型 API Key"', 'label:"语言模型"')
+    replace_range('function Hd(){', 'const Rd=', '')
+    replace_range('"llm"===E&&', '"diag"===E&&',
+                  '"llm"===E&&n.jsxs("div",{className:"h3-section h3-section-skill",children:['
+                  'n.jsx("div",{className:"h3-section-title",children:"平台文本模型"}),'
+                  'n.jsx("p",{className:"h3-section-desc",children:"此选择用于画布中所有镜头的 Skill 优化。'
+                  '提示词与所选参考图由平台发送给对应模型，密钥由管理员在软件管理中配置。"}),'
+                  'n.jsx("div",{className:"h3-row",children:n.jsx(Xd,{value:p,onChange:f})})]}),')
+    source = source.replace('[u,d]=e.useState(r.apiKey),[h,m]=e.useState(r.deepseekApiKey),', '')
+    source = source.replace('D=We(u)!==r.apiKey||We(h)!==r.deepseekApiKey||p!==r.model', 'D=p!==r.model')
+    source = source.replace('apiKey:u,deepseekApiKey:h,model:p', 'model:p')
+    source = source.replace('d(e.apiKey),m(e.deepseekApiKey),f(e.model)', 'f(e.model)')
+    if any(stale in source for stale in ('Yl(', 'eu(b.model)', 'gpt-5.6-luna', 'https://api.deepseek.com')):
+        raise ValueError('Legacy canvas text provider was not fully replaced')
+    return source
+
+
 def patch_canvas(source):
     marker='function Ii(e){const n=Ge(e||qe().apiUrl);if(!n)throw new Pi("尚未配置远程 API 地址");return n}'
     if source.count(marker)!=1:raise ValueError('Canvas API boundary changed')
@@ -73,4 +121,4 @@ def patch_canvas(source):
     start=source.index('const ln=[');end=source.index('],un=ln[0].key',start)+1
     source=source[:start]+'const ln='+json.dumps([{'key':'16:9 (Widescreen)','label':'16:9 横屏','w':16,'h':9},
         {'key':'9:16 (Portrait Widescreen)','label':'9:16 竖屏','w':9,'h':16},{'key':'1:1 (Square)','label':'1:1 方形','w':1,'h':1}],ensure_ascii=False,separators=(',',':'))+source[end:]
-    return source
+    return patch_canvas_text(source)

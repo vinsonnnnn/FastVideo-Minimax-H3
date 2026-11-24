@@ -186,6 +186,8 @@ class Story:
             if not shared:
                 raise HTTPException(400,'请配置或重新选择默认文本模型') from None
             return shared,shared['models'][0]
+        if provider.get('shared') and not choice.model and model not in provider['models']:
+            model = provider['models'][0]
         if provider['kind']!='text' or model not in provider['models']:raise HTTPException(400,'请选择有效的文本模型')
         return provider,model
 

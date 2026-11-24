@@ -141,3 +141,40 @@ def test_gpu_poll_ignores_temporary_previews_and_releases_slot(env):
             assert published['status'] == 'failed'
             assert '只返回临时预览' in published['error']
         assert not runtime.fleet.active('primary')
+
+
+def test_canvas_text_gateway_routes_to_selected_platform_model(env):
+    owner, _, studio, monkeypatch = env
+    accounts = studio.app.state.accounts
+    admin = create_software_admin(accounts, 'text-operator', 'long-test-password')
+    token, csrf = accounts.new_session(admin['id'])
+    operator = TestClient(studio.app, headers={'X-LichTV-CSRF': csrf})
+    operator.cookies.set(COOKIE, token)
+    for provider, model in [('deepseek', 'deepseek-flash'), ('kimi', 'kimi-k3.1-pro')]:
+        assert operator.put('/software/text-presets/platform-'+provider,
+                            json={'model': model, 'api_key': 'fixture-key-'+provider}).status_code == 200
+    default = '/software/text-preset-default'
+    assert owner.put(default, json={'provider_id': 'platform-kimi'}).status_code == 403
+    assert operator.put(default, json={'provider_id': 'platform-kimi'}).status_code == 200
+    assert owner.get('/library').json()['defaults']['text']['model'] == 'kimi-k3.1-pro'
+
+    calls = []
+    def request(provider, endpoint, payload):
+        calls.append((provider['id'], provider['api_key'], endpoint, payload))
+        return {'choices': [{'message': {'content': '{"detailed_description":"A finished shot"}'}}]}
+
+    monkeypatch.setattr(studio, 'remote_json', request)
+    endpoint = '/canvas/text/optimize'
+    text = {'type': 'text', 'text': 'A five-second shot'}
+    image = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,eHl6'}}
+    data = {'provider_id': 'platform-kimi', 'instructions': 'Keep the original subject.', 'parts': [text, image]}
+    result = owner.post(endpoint, json=data)
+    assert result.status_code == 200 and result.json()['model'] == 'kimi-k3.1-pro'
+    assert 'fixture-key' not in result.text
+    assert calls[-1][:3] == ('platform-kimi', 'fixture-key-kimi', '/chat/completions')
+    assert calls[-1][3]['messages'][1]['content'] == [text, image]
+    assert owner.post(endpoint, json={**data, 'provider_id': 'platform-deepseek', 'parts': [text]}).status_code == 200
+    assert calls[-1][0] == 'platform-deepseek'
+    assert owner.post(endpoint, json={**data, 'parts': [text, {'type': 'image_url',
+                      'image_url': {'url': 'https://example.test/image.png'}}]}).status_code == 422
+    assert len(calls) == 2
