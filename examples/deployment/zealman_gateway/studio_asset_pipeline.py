@@ -92,7 +92,7 @@ class AssetPipeline:
             raise HTTPException(400, '单次资产分析需1–30000字，请按集拆分剧本或分镜')
         style = style_for(project or {})
         result = self.story.ask(body, skill_prompt(style), json.dumps({'script': text, 'style': style,
-                      'existing_assets': (project or {}).get('production_assets', [])}, ensure_ascii=False))
+                      'existing_assets': (project or {}).get('production_assets', [])}, ensure_ascii=False), stage='assets')
         try:
             items = AssetSave(items=result['assets']).items
             if not items or len({(a.kind, a.name) for a in items}) != len(items) or len({a.key for a in items}) != len(items):
@@ -147,23 +147,44 @@ class AssetPipeline:
         from studio_accounts import Generation
         from studio_director import style_for
         project = self.canvas.project(account['id'], body.project_id)
-        plan = next((p for p in self.runtime.catalog if p['id'] == body.workflow_id and not p.get('duration_key') and accepts_prompt(p)), None)
+        workflow_id = body.workflow_id
+        if body.view:
+            preferred = ('API-C19','API-T4') if body.view=='turnaround' else ('API-D18',)
+            workflow_id = next((p['id'] for prefix in preferred for p in self.runtime.catalog if p['id'].startswith(prefix) and accepts_prompt(p)), '')
+        plan = next((p for p in self.runtime.catalog if p['id'] == workflow_id and not p.get('duration_key') and accepts_prompt(p)), None)
         if not plan:
-            raise HTTPException(422, '请选择已接入的图片工作流')
+            raise HTTPException(422, '对应的人物视图工作流尚未接入' if body.view else '请选择已接入的图片工作流')
         requested = list(dict.fromkeys(body.asset_keys)); assets = {a['key']: a for a in project.get('production_assets', [])}
         if set(requested) - assets.keys():
             raise HTTPException(404, '资产不属于该项目')
         prepared = []
         for key in requested:
-            item = assets[key]; ids = item.get('reference_ids', [])
+            item = assets[key]
+            ids = item.get('reference_ids', [])
+            prompt = image_prompt(item, style_for(project))
+            aspect_ratio = body.aspect_ratio
+            if body.view:
+                if item['kind']!='character':
+                    raise HTTPException(422, '人物视图只能用于角色设定')
+                if body.view=='turnaround':
+                    ids=[]
+                    aspect_ratio='3:2 (Photo)'
+                    prompt += '\nCreate one three-panel full-body character turnaround: front, exact side profile, and back, left to right. Identical character, wardrobe, scale, camera height, and plain lighting in all panels.'
+                else:
+                    ids=[item.get('view_images',{}).get('turnaround') or item['image_ids'][0]] if item.get('image_ids') else []
+                    if not ids:
+                        raise HTTPException(422,'请先生成三视图或为角色绑定一张基准图')
+                    view='side profile' if body.view=='side' else 'back'
+                    prompt += f'\nMatch the provided character and outfit. Render a single full-body {view} view, same scale and lighting.'
+
             if len(ids) > image_capacity(plan):
                 raise HTTPException(422, '所选工作流不支持这些参考图，请选择支持图片参考的工作流或减少参考图')
             if plan.get('reference_required') and not ids:
                 raise HTTPException(422, '此图片工作流需要参考图')
             images = [self.canvas.public_asset(self.canvas.asset(account['id'], value))['url'] for value in ids]
-            model = Generation(workflow_id=body.workflow_id, prompt=image_prompt(item, style_for(project)), images=images,
-                aspect_ratio=body.aspect_ratio, megapixels=body.megapixels,
-                project_id=project['id'], script_id=project.get('script_id'), asset_key=key,
+            model = Generation(workflow_id=workflow_id, prompt=prompt, images=images,
+                aspect_ratio=aspect_ratio, megapixels=body.megapixels,
+                project_id=project['id'], script_id=project.get('script_id'), asset_key=key, asset_view=body.view,
                 idempotency_key='asset:' + hashlib.sha256((body.idempotency_key + ':' + key).encode()).hexdigest())
             payload, seconds = self.runtime.prepare(model, account); prepared.append((model, payload, seconds))
         active=self.accounts.rows("SELECT count(*) AS count FROM jobs WHERE user_id=? AND status IN ('queued','preparing','submitting','running','review')",(account['id'],))[0]['count']
@@ -182,7 +203,7 @@ def install(app, accounts, runtime, user):
     @app.get('/production/image-workflows')
     def workflows(request: Request):
         user(request)
-        from studio_accounts import IMAGE_RATIOS, VIDEO_RATIOS, REFERENCE_STRENGTH_FIELDS
+        from studio_accounts import IMAGE_RATIOS, ORIGINAL_RATIOS, REFERENCE_STRENGTH_FIELDS
         items=[]
         for plan in runtime.catalog:
             if plan.get('duration_key') or not accepts_prompt(plan):
@@ -190,7 +211,7 @@ def install(app, accounts, runtime, user):
             fields={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
             has_dimensions={'width','height'}<=fields or {'自定义宽','自定义高'}<=fields
             items.append({'id':plan['id'],'reference_required':plan.get('reference_required',False),'reference_slots':image_capacity(plan),
-                          'aspect_ratios':list(IMAGE_RATIOS if has_dimensions else VIDEO_RATIOS if 'aspect_ratio' in fields else {}),
+                          'aspect_ratios':list(IMAGE_RATIOS if has_dimensions else ORIGINAL_RATIOS if 'aspect_ratio' in fields else {}),
                           'qualities':[.4,1,2] if has_dimensions or 'megapixels' in fields else [],
                           'reference_strength':bool(fields & REFERENCE_STRENGTH_FIELDS)})
         return {'items':items}

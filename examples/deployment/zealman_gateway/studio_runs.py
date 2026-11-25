@@ -88,7 +88,7 @@ class Runs:
                     if not state.get('project_id'):
                         if body.project_id:state['project_id']=body.project_id
                         else:
-                            provider,model=self.app.state.story.model(ModelChoice())
+                            provider,model=self.app.state.story.model(ModelChoice(), stage='script')
                             script=self.app.state.story.services['adapt']({'novel_id':body.novel_id,'provider_id':provider['id'],'model':model,'source_start':body.source_start,'source_end':body.source_end,'style_id':body.style_id})
                             state['script_id']=script['id'];state['project_id']=self.runtime.canvas.import_script(user['id'],script['id'])['project']['id']
                             style=self.app.state.creative_library.style(user['id'],body.style_id)

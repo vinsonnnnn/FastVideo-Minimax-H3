@@ -83,8 +83,19 @@ export function installCanvasDraft({modal, toast}) {
     try {versions = (await request('/studio-api/canvas/versions')).items;}
     catch {offline = true;}
     const localOptions = (local?.value?.projects || []).map(p => `<option value="local|${esc(p.id)}">本机 · ${esc(p.title||'未命名项目')}</option>`);
-    const cloudOptions = versions.flatMap(v => v.projects.map(p => `<option value="${v.id}|${esc(p.id)}">${new Date(v.created_at*1000).toLocaleString()} · ${esc(p.title)}</option>`));
-    const dialog = modal('画布草稿与历史', `<p class="ws-helper">${esc(phase)}${offline?' · 暂时无法读取云端历史':''}。恢复将创建独立副本。</p><label class="ws-label">恢复来源<select name="revision" required><option value="">选择本机草稿或云端版本</option>${localOptions.join('')}${cloudOptions.join('')}</select></label><footer><button class="ws-button" type="button" data-draft-retry>重试保存</button><button class="ws-button" type="button" data-draft-export ${local?'':'disabled'}>下载本机草稿</button><button class="ws-button ws-primary" type="submit">恢复为副本</button></footer>`,async form => {
+    const active=window.__LICHTV_CANVAS_PROJECT__?.id;
+    const list=versions.filter(version=>!active||version.projects.some(p=>p.id===active));
+    const manual=list.filter(version=>version.reason==='manual');
+    const automatic=list.filter(version=>version.reason!=='manual');
+    const cloudOptions=rows=>rows.flatMap(v=>v.projects.filter(p=>!active||p.id===active).map(p=>`<option value="${v.id}|${esc(p.id)}">${v.pinned?'置顶 · ':''}${esc(v.title||p.title)} · ${p.shots??0} 镜 · ${new Date(v.created_at*1000).toLocaleString()}</option>`));
+    const dialog = modal('画布草稿与历史', `<p class="ws-helper">${esc(phase)}${offline?' · 暂时无法读取云端历史':''}。恢复会创建副本。</p>
+      <h3>手动版本</h3><div class="pd-actions"><button type="button" class="ws-button" data-version-new ${active?'':'disabled'}>命名保存当前版本</button></div>
+      <div class="st-version-list">${manual.map(v=>`<article><b>${v.pinned?'置顶 · ':''}${esc(v.title)}</b><small> · ${esc(v.projects[0]?.title)} · ${new Date(v.created_at*1000).toLocaleString()}</small><p>${esc(v.note||'')}</p>
+      <button type="button" class="ws-button" data-edit-version="${v.id}">编辑／置顶</button><button type="button" class="ws-button" data-delete-version="${v.id}">删除</button></article>`).join('')||'<small>还没有手动版本</small>'}</div>
+      <details><summary>自动保存时间线 · ${automatic.length} 条</summary><ul>${automatic.map(v=>`<li>${new Date(v.created_at*1000).toLocaleString()} · ${v.reason==='autosave'?'自动保存':'操作检查点'}</li>`).join('')}</ul></details>
+      <label class="ws-label">恢复来源<select name="revision" required><option value="">选择版本</option><optgroup label="当前本机草稿">${localOptions.join('')}</optgroup><optgroup label="手动版本">${cloudOptions(manual).join('')}</optgroup><optgroup label="自动保存">${cloudOptions(automatic).join('')}</optgroup></select></label>
+      <p data-version-diff class="ws-helper" aria-live="polite"></p>
+      <footer><button class="ws-button" type="button" data-version-compare>对比镜头</button><button class="ws-button" type="button" data-draft-retry>重试保存</button><button class="ws-button" type="button" data-draft-export ${local?'':'disabled'}>下载本机草稿</button><button class="ws-button ws-primary" type="submit">恢复为副本</button></footer>`,async form => {
       const [version_id,project_id] = form.elements.revision.value.split('|');
       const payload = version_id === 'local' ? {project:local.value.projects.find(p => p.id === project_id)} : {version_id,project_id};
       await (inflight || Promise.resolve()).catch(() => {});
@@ -95,6 +106,41 @@ export function installCanvasDraft({modal, toast}) {
       }
       toast('恢复副本已创建');
       location.reload();
+    });
+    async function versionForm(old){
+      if(!old)await flush();
+      dialog.close();
+      const label=old?'编辑版本':'手动保存版本';
+      modal(label,`<label class="ws-label">名称<input name="title" required maxlength="120" value="${esc(old?.title||'')}"></label>
+        <label class="ws-label">备注<textarea name="note" maxlength="2000">${esc(old?.note||'')}</textarea></label>
+        <label><input type="checkbox" name="pinned" ${old?.pinned?'checked':''}>置顶</label>
+        <footer><button class="ws-button ws-primary" type="submit">保存</button></footer>`,async form=>{
+        const values={title:form.elements.title.value.trim(),note:form.elements.note.value,pinned:form.elements.pinned.checked};
+        if(old)await request('/studio-api/canvas/versions/'+old.id,values,'PUT');
+        else await request('/studio-api/canvas/versions',{...values,project_id:active});
+        setTimeout(()=>history().catch(e=>toast(e.message,true)),0);
+      });
+    }
+    dialog.addEventListener('click',event=>{
+      const button=event.target.closest('[data-version-new],[data-edit-version],[data-delete-version],[data-version-compare]');
+      if(!button)return;
+      (async()=>{
+        if(button.hasAttribute('data-version-new'))return versionForm();
+        if(button.dataset.editVersion)return versionForm(manual.find(v=>v.id===button.dataset.editVersion));
+        if(button.dataset.deleteVersion){
+          if(confirm('删除这一条手动历史？')){
+            await request('/studio-api/canvas/versions/'+button.dataset.deleteVersion,{},'DELETE');
+            dialog.close();await history();
+          }
+          return;
+        }
+        const [id,project]=dialog.querySelector('[name=revision]').value.split('|');
+        if(!project||id==='local')throw Error('请选择一条云端版本进行对比');
+        const data=await request('/studio-api/canvas/versions/'+id+'/compare?project_id='+encodeURIComponent(project));
+        dialog.querySelector('[data-version-diff]').textContent=data.changes.length
+          ?'与当前相比，'+data.changes.length+' 张镜头有变化 · '+data.changes.slice(0,12).map(c=>c.kind+' '+c.title).join('、')
+          :'镜头内容一致';
+      })().catch(error=>toast(error.message,true));
     });
     dialog.querySelector('[data-draft-retry]').onclick = () => {
       if(recovered&&recovered.base===revision){

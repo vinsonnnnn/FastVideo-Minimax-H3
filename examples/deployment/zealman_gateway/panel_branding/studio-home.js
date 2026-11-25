@@ -69,6 +69,24 @@ const nodeCanvas=createNodeCanvas({toast,modal,refresh:()=>{if(state.view==='nod
 const memberViews = new Set(['wallet','video-create','member-jobs','members-admin']);
 const membership = createMembership({toast,modal,refresh:()=>{if(state.view!=='native')renderSurface();},openView:view=>setView(view)});
 const assets=createStudioAssets({toast,refresh:()=>{if(state.view==='assets')renderSurface();},openView:()=>setView('assets'),openCanvas:id=>canvas('open',{id})});
+window.lichtvOptimizeText=async(body,onProgress)=>{
+  const read=async(path,init)=>{
+    const response=await fetch('/studio-api/canvas/text/jobs'+path,init);
+    const data=await response.json();
+    if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'模型请求失败');
+    return data;
+  };
+  let task=await read('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const until=Date.now()+900000;
+  while(!['done','failed'].includes(task.status)&&Date.now()<until){
+    onProgress?.(task.status==='retrying'?'模型繁忙 · 已排队重试':task.status==='queued'
+      ?'排队第 '+(task.position||1)+(task.estimated_wait_seconds?' · 预计 '+task.estimated_wait_seconds+' 秒':''):'优化中…');
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    task=await read('/'+task.id,{cache:'no-store'});
+  }
+  if(task.status!=='done')throw Error(task.error||'优化任务等待超时，原提示词已保留');
+  return task.result;
+};
 const productionViews=new Set(['asset-plan','storyboard','video-render']);
 const production=createProduction({toast,modal,refresh:()=>{if(productionViews.has(state.view))renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openExport:id=>workspace.exportProject(id),textModels:()=>workspace.modelDialog('text')});
 const directorViews=new Set(['visual-style','production-run','software-admin']);
@@ -102,6 +120,7 @@ function setView(view, nativePage) {
   document.querySelectorAll(".st-nav-button").forEach(el=>el.classList.toggle("is-active",el.dataset.view===view || el.dataset.flow===view || (view==="native"&&el.dataset.page===nativePage)));
   if (view!=="native") { renderSurface(); $("#studio-surface").scrollTop=0; }
   nodeCanvas.state.active=view==='node-canvas';
+  if(!nodeCanvas.state.active)document.body.classList.remove('nc-is-fullscreen');
   if(nodeCanvas.state.active)nodeCanvas.enter().catch(error=>toast(error.message,true));
   lab.state.active=view==='lab';if(view==='lab')lab.enter().catch(error=>toast(error.message));
   releasePanel.state.active=view==='releases';if(view==='releases')releasePanel.enter();
@@ -179,7 +198,7 @@ function header() {
   return `<header class="st-topbar"><span class="st-top-badge">${icon("sparkle")} 让创作回到想象本身</span><div class="st-top-actions"><button class="ws-button" data-view="lab">短剧工厂</button><button class="ws-button" data-flow="production-run">一键创作</button><button class="st-search-trigger" data-action="search" aria-label="搜索项目和工具">${icon("search")}<span>搜索</span><kbd>⌘ K</kbd></button><button class="st-connection" data-action="service-status"><i class="${state.connected===true?"online":state.connected===false?"offline":""}"></i><span>${state.connected===true?"推理服务已连接":state.connected===false?"服务未连接":"正在连接服务"}</span></button><button class="st-avatar" data-action="account" aria-label="工作台信息">Lich</button></div></header>`;
 }
 function journey() {
-  return `<nav class="pd-flow" aria-label="完整制作流程">${productionSteps.map(([view,label],index)=>`<button data-flow="${view}" class="${state.view===view?'active':''}" ${state.view===view?'aria-current="step"':''}><small>0${index+1}</small>${label}</button>`).join('')}</nav>`;
+  return `<nav class="pd-flow" aria-label="完整制作流程">${productionSteps.map(([view,label],index)=>`<button data-flow="${view}" class="${state.view===view?'active':''}" ${state.view===view?'aria-current="step"':''}><small>0${index+1}</small>${label}</button>`).join('')}</nav>${stepKeys[state.view]?`<div class="st-step-api"><button class="ws-button" data-step-model="${stepKeys[state.view]}">本环节文本模型</button></div>`:''}`;
 }
 const assetAreas = new Set(['asset-plan','assets','images','visual-style','lab']);
 function assetTabs() {
@@ -316,6 +335,43 @@ async function showServiceStatus() {
   refresh.onclick = update;
   await update();
 }
+const stepKeys={'novels':'novel','scripts':'script','visual-style':'style','asset-plan':'assets','storyboard':'storyboard','video-render':'video'};
+const stepLabels={novel:'小说',script:'剧本',style:'风格',assets:'资产图',storyboard:'分镜',video:'视频'};
+async function configureStep(step){
+  const library=await getJSON('/studio-api/library');
+  const providers=library.providers.filter(p=>p.kind==='text');
+  const custom=library.stage_models?.[step], configured=custom||library.defaults.text;
+  const choices=providers.flatMap(p=>p.models.map(model=>({provider_id:p.id,model,label:p.name+' · '+model})));
+  const path='/studio-api/settings/stage-models/'+step;
+  const inherited=Object.entries(stepLabels).filter(([k])=>!library.stage_models?.[k]).map(([,label])=>label).join('、');
+  const mutate=async (url,method,body)=>{
+    const response=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.detail||'保存失败');
+    toast('模型配置已更新');await workspace.load();
+  };
+  const dialog=modal(stepLabels[step]+' · 文本模型',`<p>${custom?'本环节自定义':'使用全局默认'} · ${escapeHTML(configured?.model||'待配置')}</p>
+    <label class="ws-label">提供方和模型<select name="selection" required><option value="">请选择</option>${choices.map((entry,index)=>`<option value="${index}" ${entry.provider_id===configured?.provider_id&&entry.model===configured?.model?'selected':''}>${escapeHTML(entry.label)}</option>`).join('')}</select></label>
+    <p class="ws-helper">密钥由所选 API 分组提供。可先在全局文本模型中添加带独立密钥的分组。</p>
+    <div class="ws-inline-fields"><label class="ws-label">并发上限<input name="concurrency" type="number" min="1" max="8" value="${custom?.concurrency||2}" required></label><label class="ws-label">超时（秒）<input name="timeout" type="number" min="10" max="300" value="${custom?.timeout||180}" required></label></div>
+    <p class="ws-helper">全局默认变更影响：${inherited||'当前没有继承环节'}。${step==='video'?' 视频文本配置用于镜头 Skill，GPU 工作流仍在镜头卡配置。':''}</p>
+    <footer><button type="button" class="ws-button" data-edit-global>全局文本模型</button>${custom?'<button type="button" class="ws-button" data-reset-stage>恢复全局</button><button type="button" class="ws-button" data-promote-stage>同步到全局</button>':''}<button class="ws-button ws-primary" type="submit">保存环节配置</button></footer>`,async form=>{
+    const entry=choices[Number(form.elements.selection.value)];
+    await mutate(path,'PUT',{kind:'text',provider_id:entry.provider_id,model:entry.model,
+      concurrency:Number(form.elements.concurrency.value),timeout:Number(form.elements.timeout.value)});
+  });
+  dialog.querySelector('[data-edit-global]').onclick=()=>{dialog.close();workspace.modelDialog('text');};
+  dialog.querySelector('[data-reset-stage]')?.addEventListener('click',()=>mutate(path,'DELETE').then(()=>dialog.close()).catch(e=>toast(e.message,true)));
+  dialog.querySelector('[data-promote-stage]')?.addEventListener('click',()=>{
+    if(confirm('同步后使用全局默认的环节将切换：'+(inherited||'无')+'。继续？'))mutate(path+'/promote','POST',{}).then(()=>dialog.close()).catch(e=>toast(e.message,true));
+  });
+}
+function sidebarCollapsed(value){
+  document.documentElement.classList.toggle('st-rail-collapsed',value);
+  localStorage.setItem('lichtv-rail-collapsed',value?'1':'0');
+  const control=document.querySelector('[data-action="collapse-rail"]');
+  if(control){control.textContent=value?'展开':'收起导航';control.setAttribute('aria-expanded',String(!value));}
+}
 async function followFlow(view) {
   if (!membership.requireLogin() || state.view===view) return;
   if (view==='scripts') {
@@ -347,6 +403,8 @@ async function handle(e) {
   const button=e.target.closest("[data-action],[data-tool],[data-page],[data-view],[data-open-project],[data-flow]");
   if(!button || (!button.closest("#studio-sidebar,#studio-surface,#studio-mobile-menu,#studio-scrim,#st-announcement")))return;
   try {
+    if(button.dataset.stepModel&&membership.requireLogin())return await configureStep(button.dataset.stepModel);
+    if(button.dataset.action==="collapse-rail"){sidebarCollapsed(!document.documentElement.classList.contains("st-rail-collapsed"));return;}
     if(state.view==="native" && button.closest("#studio-sidebar") && !window.lichtvCanvasDraft.leaving())return;
     if(button.dataset.flow) return await followFlow(button.dataset.flow);
     if(button.dataset.openProject)return await canvas("open",{id:button.dataset.openProject});
@@ -374,7 +432,7 @@ async function start() {
   const sidebar=document.createElement("aside");sidebar.id="studio-sidebar";sidebar.setAttribute("aria-label","工作台导航");
   const nav=(label,symbol,attrs)=>`<button class="st-nav-button" ${attrs}>${icon(symbol)}<span>${label}</span></button>`;
   sidebar.innerHTML=`<button class="st-brand" data-view="home" aria-label="LichTV 首页"><span class="st-brand-mark">Lich</span><strong>LichTV<span>AI STUDIO</span></strong></button>
-  <nav><input id="st-nav-search" type="search" placeholder="查找功能…" aria-label="搜索导航">
+  <button class="st-rail-toggle" data-action="collapse-rail" aria-label="切换导航" type="button">收起导航</button><nav><input id="st-nav-search" type="search" placeholder="查找功能…" aria-label="搜索导航">
   ${nav('首页','home','data-view="home"')}${nav('项目','folder','data-view="projects"')}${nav('批量生成板','canvas','data-action="canvas" data-page-nav="zealman-h3canvas"')}${nav('节点画布','layers','data-view="node-canvas"')}${nav('短剧工厂','layers','data-view="lab"')}${nav('视觉资产库','image','data-flow="asset-plan"')}
   ${nav('一键创作','sparkle','data-flow="production-run"')}
   <details class="st-nav-more" id="st-production-steps"><summary>制作流程</summary>${productionSteps.map(([view,label,symbol])=>nav(label,symbol,`data-flow="${view}"`)).join('')}</details>
@@ -393,6 +451,7 @@ async function start() {
   const mobile=document.createElement("button");mobile.id="studio-mobile-menu";mobile.dataset.action="menu";mobile.setAttribute("aria-label","打开导航");mobile.setAttribute("aria-expanded","false");mobile.innerHTML=icon("menu");
   const scrim=document.createElement("button");scrim.id="studio-scrim";scrim.dataset.action="close-menu";scrim.setAttribute("aria-label","关闭导航");
   document.body.append(sidebar,surface,mobile,scrim);
+  sidebarCollapsed(localStorage.getItem('lichtv-rail-collapsed')==='1');
   if(sessionStorage.getItem('lichtv-banner-hidden')!=='1'){
     const banner=document.createElement('div');banner.id='st-announcement';
     banner.innerHTML=`<span class="ws-announcement-brand">LICHTV STUDIO</span><span>好故事，不止于文字。<b>从原著到镜头，在一个工作室继续创作。</b></span><button data-action="announcement-start">开启创作 ${icon('arrow')}</button><button class="ws-announcement-close" data-action="announcement-close" aria-label="关闭宣传栏">${icon('close')}</button>`;

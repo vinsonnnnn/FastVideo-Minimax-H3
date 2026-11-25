@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 from patch_canvas import patch_canvas
+from studio_ratios import RATIO_OPTIONS
 
 
 def call_end(source, opening):
@@ -254,6 +255,7 @@ def main():
     html = index.read_text().replace('lang="en"', 'lang="zh-CN"')
     html = html.replace("<title>ComfyUI Control Panel</title>", "<title>LichTV</title>")
     html = html.replace('href="/favicon.ico" type="image/x-icon"', 'href="/brand.svg" type="image/svg+xml"')
+    html = html.replace('<head>', '<head><script>window.__LICHTV_RATIOS__='+json.dumps(RATIO_OPTIONS,ensure_ascii=False)+'</script>', 1)
     theme_boot = "<script>try{if(localStorage.getItem('liancheng-creator-design')!=='1'){localStorage.setItem('zealman-theme','dark');localStorage.setItem('liancheng-creator-design','1')}}catch(e){}</script>"
     html = html.replace('<meta charset="UTF-8" />', '<meta charset="UTF-8" />' + theme_boot)
     index.write_text(html)

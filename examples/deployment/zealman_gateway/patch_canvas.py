@@ -5,6 +5,8 @@ presets and the local application bridge change; no private graph is exposed.
 """
 import json
 
+from studio_ratios import RATIO_OPTIONS
+
 
 def presets():
     common={'provider':'mirror','audios':0,'videos':0,'durationDefault':5,'durationOptions':list(range(1,16)),
@@ -28,10 +30,10 @@ def patch_canvas_text(source):
         source = source[:first] + content + source[last:]
 
     replace_range('Tl=[', 'const Gl=',
-                  'Tl=["platform-deepseek","platform-kimi"],Hl={'
+                  'Tl=["inherit","platform-deepseek","platform-kimi"],Hl={"inherit":{channel:"设置",name:"跟随视频环节 / 全局默认",price:""},'
                   '"platform-deepseek":{channel:"平台",name:"DeepSeek",price:""},'
                   '"platform-kimi":{channel:"平台",name:"Kimi",price:""}};'
-                  'function Vl(model){return model==="platform-deepseek"?model:"platform-kimi"}'
+                  'function Vl(model){return Tl.includes(model)?model:"inherit"}'
                   'function Jl(model){return Hl[Vl(model)].name}')
     replace_range('function Ql(){', 'const nu=', 'function Ql(){const config=x(Gl,{});'
                   'return{model:Vl(config.model),systemPrompt:String(config.systemPrompt||""),skillVersion:Xl(config.skillVersion)}}')
@@ -43,9 +45,12 @@ def patch_canvas_text(source):
     source = source.replace('if(!n)throw new Error("skill-canvas.json 是空的")',
                             'if(!n||n.startsWith("<"))throw new Error("线上 Skill 不可用")')
     replace_range(',u=await async function(e,n,t,i,o=!0)', ';let d;try{',
-                  ',response=await fetch("/studio-api/canvas/text/optimize",{method:"POST",'
-                  'headers:{"Content-Type":"application/json"},body:JSON.stringify({provider_id:n.model,instructions:l,parts:r})}),'
-                  'u=await response.json();if(!response.ok)throw new Error(typeof u.detail==="string"?u.detail:"模型调用失败")')
+                  ',u=await window.lichtvOptimizeText({provider_id:n.model==="inherit"?null:n.model,instructions:l,parts:r},e.onProgress)')
+    source=source.replace('},Y=async()=>{const e=V();','},[_lcProgress,_lcSetProgress]=e.useState(""),Y=async()=>{const e=V();_lcSetProgress("");')
+    source=source.replace('userPrompt:e,durationSeconds:r,maxDurationSeconds:', 'userPrompt:e,onProgress:_lcSetProgress,durationSeconds:r,maxDurationSeconds:')
+    source=source.replace('model:Jl(n.model)}}const yu=', 'model:u.model,usage:u.usage,estimatedCost:u.estimated_cost_cny}}const yu=')
+    source=source.replace('已用 ${a.model} 写好多参提示词','本次实际使用：${a.model}${a.usage?.total_tokens?" · "+a.usage.total_tokens+" tokens":""}${a.estimatedCost!=null?" · 估算最高 ¥"+a.estimatedCost:""}')
+    source=source.replace('children:C?"优化中…":"Skill 优化"', 'children:C?_lcProgress||"优化中…":"Skill 优化"')
     source = source.replace('const n=Yl(b);if(!n)return X(eu(b.model),"warn"),void u();', '')
     source = source.replace('apiKey:n,assets:o.map', 'assets:o.map')
     source = source.replace(':Yl(b)?`${Jl(b.model)}', ':`${Jl(b.model)}').replace('`:eu(b.model),onClick', '`,onClick')
@@ -54,7 +59,7 @@ def patch_canvas_text(source):
     replace_range('"llm"===E&&', '"diag"===E&&',
                   '"llm"===E&&n.jsxs("div",{className:"h3-section h3-section-skill",children:['
                   'n.jsx("div",{className:"h3-section-title",children:"平台文本模型"}),'
-                  'n.jsx("p",{className:"h3-section-desc",children:"此选择用于画布中所有镜头的 Skill 优化。'
+                  'n.jsx("p",{className:"h3-section-desc",children:"此选择用于画布中所有镜头的 Skill 优化，可跟随视频环节或单独覆盖。'
                   '提示词与所选参考图由平台发送给对应模型，密钥由管理员在软件管理中配置。"}),'
                   'n.jsx("div",{className:"h3-row",children:n.jsx(Xd,{value:p,onChange:f})})]}),')
     source = source.replace('[u,d]=e.useState(r.apiKey),[h,m]=e.useState(r.deepseekApiKey),', '')
@@ -119,6 +124,11 @@ def patch_canvas(source):
     source=source.replace(marker,controls+'n.jsxs("div",{className:"cv-studio",children:[i?null:n.jsx("aside"')
     # Limit canvas aspect choices to the layouts supported by the server.
     start=source.index('const ln=[');end=source.index('],un=ln[0].key',start)+1
-    source=source[:start]+'const ln='+json.dumps([{'key':'16:9 (Widescreen)','label':'16:9 横屏','w':16,'h':9},
-        {'key':'9:16 (Portrait Widescreen)','label':'9:16 竖屏','w':9,'h':16},{'key':'1:1 (Square)','label':'1:1 方形','w':1,'h':1}],ensure_ascii=False,separators=(',',':'))+source[end:]
+    source=source[:start]+'const ln='+json.dumps(RATIO_OPTIONS,ensure_ascii=False,separators=(',',':'))+source[end:]
+    source=source.replace('aspectRatio:un,megapixels:', 'aspectRatio:dn(x("lichtv-ratio-"+(window.__LICHTV_CANVAS_PROJECT__?.id||""),un)).key,megapixels:')
+    source=source.replace('onChange:e=>p({aspectRatio:e})','onChange:e=>{M("lichtv-ratio-"+(window.__LICHTV_CANVAS_PROJECT__?.id||""),e);p({aspectRatio:e})}')
+    source = source.replace('function hn(e,n,t=32){const i=dn(e),',
+                            'function hn(e,n,t=32){const i=dn(e);if(Number(n)===.4){'
+                            'if(i.key==="4:3 (Standard)")return{width:640,height:480};'
+                            'if(i.key==="3:4 (Portrait Standard)")return{width:480,height:640}}const ')
     return patch_canvas_text(source)

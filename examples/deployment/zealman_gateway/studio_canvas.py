@@ -27,9 +27,27 @@ MAX_IMAGE = 20 * 1024 * 1024
 def parts(text):
     text = str(text).replace('\r\n', '\n').strip()
     headings = list(re.finditer(r'(?m)^\s*(?:第[零一二三四五六七八九十百千万\d]+场|场景\s*\d+|镜头\s*\d+|SCENE\s+\d+)[^\n]*', text, re.I))
-    if len(headings) > 1:
-        return [text[item.start():headings[i+1].start() if i+1 < len(headings) else len(text)].strip() for i,item in enumerate(headings)]
-    return [item.strip() for item in re.split(r'\n\s*\n', text) if item.strip()]
+    if headings:
+        bounds = [0, *(heading.start() for heading in headings[1:]), len(text)]
+        return [text[start:end].strip() for start, end in zip(bounds, bounds[1:])]
+    scenes, current = [], []
+    for paragraph in re.split(r'\n\s*\n', text):
+        if not paragraph.strip():
+            continue
+        if current and sum(map(len,current))+len(paragraph)>240:
+            scenes.append('\n\n'.join(current));current=[]
+        current.append(paragraph.strip())
+    return [*scenes, '\n\n'.join(current)] if current else scenes
+
+
+class VersionLabel(BaseModel):
+    title: str = Field(min_length=1,max_length=120)
+    note: str = Field(default='',max_length=2000)
+    pinned: bool = False
+
+
+class ManualVersion(VersionLabel):
+    project_id: str
 
 
 class Canvas:
@@ -46,6 +64,9 @@ class Canvas:
                     id TEXT PRIMARY KEY,user_id TEXT NOT NULL,payload TEXT NOT NULL,
                     reason TEXT NOT NULL,created_at REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS canvas_versions_owner ON canvas_versions(user_id,created_at);
+                CREATE TABLE IF NOT EXISTS canvas_version_meta(
+                    version_id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                    title TEXT NOT NULL, note TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS canvas_assets(
                     id TEXT PRIMARY KEY,user_id TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,
                     uri TEXT NOT NULL,local_file TEXT,input_name TEXT,source_key TEXT NOT NULL,
@@ -83,11 +104,11 @@ class Canvas:
     def snapshot(self, db, user_id, payload, reason):
         if not payload or not json.loads(payload).get('projects'):
             return
-        latest = db.execute('SELECT payload,created_at FROM canvas_versions WHERE user_id=? ORDER BY created_at DESC LIMIT 1', (user_id,)).fetchone()
+        latest = db.execute("SELECT payload,created_at FROM canvas_versions WHERE user_id=? AND reason!='manual' ORDER BY created_at DESC LIMIT 1", (user_id,)).fetchone()
         if latest and (latest['payload'] == payload or reason == 'autosave' and time.time() - latest['created_at'] < 60):
             return
         db.execute('INSERT INTO canvas_versions VALUES(?,?,?,?,?)', (secrets.token_hex(16), user_id, payload, reason, time.time()))
-        db.execute('DELETE FROM canvas_versions WHERE user_id=? AND id NOT IN (SELECT id FROM canvas_versions WHERE user_id=? ORDER BY created_at DESC LIMIT 8)', (user_id, user_id))
+        db.execute("DELETE FROM canvas_versions WHERE user_id=? AND reason!='manual' AND id NOT IN (SELECT id FROM canvas_versions WHERE user_id=? AND reason!='manual' ORDER BY created_at DESC LIMIT 8)", (user_id, user_id))
 
     def restore_copy(self, user_id, project):
         if not isinstance(project, dict) or not isinstance(project.get('title'), str) or not isinstance(project.get('nodes'), list):
@@ -144,7 +165,7 @@ class Canvas:
                     if 'production_assets' in current:
                         from studio_story import sync_references
                         project['production_assets']=current['production_assets']
-                        for key in ('storyboard_ready','storyboard_versions','visual_style','director_skill','director_jsonl'):
+                        for key in ('storyboard_ready','storyboard_versions','visual_style','director_skill','director_jsonl','storyboard_settings'):
                             if key in current:project[key]=current[key]
                         for node in project['nodes']:
                             if 'asset_keys' in node:sync_references(node,current['production_assets'],self,user_id)
@@ -390,6 +411,7 @@ class Canvas:
                 spec=next((item for item in project.get('production_assets',[]) if item['key']==context['asset_key']),None)
                 if spec:
                     if asset['id'] not in spec.setdefault('image_ids',[]):spec['image_ids'].append(asset['id'])
+                    if context.get('asset_view'):spec.setdefault('view_images',{})[context['asset_view']]=asset['id']
                     for shot in project['nodes']:
                         if context['asset_key'] in shot.get('asset_keys',[]):sync_references(shot,project.get('production_assets',[]),self,user_id)
                     project['updatedAt']=int(time.time()*1000)
@@ -504,13 +526,76 @@ def install(app,accounts,runtime,user):
                        (actor['id'], '审核 API 接入申请 '+application_id+' '+status, now))
         return {'success': True}
 
+    def version_project(owner, version_id, project_id):
+        rows = accounts.rows('SELECT payload FROM canvas_versions WHERE id=? AND user_id=?',(version_id,owner))
+        if rows:
+            project = next((item for item in json.loads(rows[0]['payload'])['projects'] if item['id']==project_id), None)
+            if project:
+                return project
+        raise HTTPException(404,'历史版本不存在')
+
+    def version_changes(previous, current):
+        before={node['id']:node for node in previous.get('nodes',[]) if node.get('id')}
+        after={node['id']:node for node in current.get('nodes',[]) if node.get('id')}
+        def card(node):
+            return {k:node.get(k) for k in ('title','prompt','images','api','continuity','asset_keys')}
+        changes=[]
+        for key in dict.fromkeys([*after,*before]):
+            a,b=before.get(key),after.get(key)
+            if a is None or b is None or card(a)!=card(b):
+                item=b or a
+                changes.append({'title':item.get('title') or '镜头 '+str(item.get('folderName') or key[:6]),
+                                'kind':'新增' if a is None else '移除' if b is None else '修改'})
+        return changes
+
     @app.get('/canvas/versions')
     def versions(request:Request):
-        account = user(request)
-        rows = accounts.rows('SELECT id,reason,created_at,payload FROM canvas_versions WHERE user_id=? ORDER BY created_at DESC LIMIT 8', (account['id'],))
+        owner=user(request)['id']
+        rows = accounts.rows("""SELECT v.id,v.reason,v.created_at,v.payload,m.title,m.note,m.pinned
+            FROM canvas_versions v LEFT JOIN canvas_version_meta m ON m.version_id=v.id
+            WHERE v.user_id=? ORDER BY coalesce(m.pinned,0) DESC,v.created_at DESC LIMIT 200""",(owner,))
         for row in rows:
-            row['projects'] = [{'id': p['id'], 'title': p.get('title') or '未命名项目'} for p in json.loads(row.pop('payload'))['projects']]
+            row['projects'] = [{'id': p['id'], 'title': p.get('title') or '未命名项目',
+                                'shots':len(p.get('nodes',[]))} for p in json.loads(row.pop('payload'))['projects']]
         return {'items': rows}
+
+    @app.post('/canvas/versions')
+    def create_manual_version(body: ManualVersion,request:Request):
+        owner=user(request)['id']
+        project=canvas.project(owner,body.project_id)
+        version=secrets.token_hex(16)
+        with accounts.transaction() as db:
+            db.execute('INSERT INTO canvas_versions VALUES(?,?,?,?,?)',
+                       (version,owner,json.dumps({'projects':[project]},ensure_ascii=False),'manual',time.time()))
+            db.execute('INSERT INTO canvas_version_meta VALUES(?,?,?,?,?)',(version,owner,body.title,body.note,int(body.pinned)))
+        return {'id':version}
+
+    @app.put('/canvas/versions/{version_id}')
+    def edit_manual_version(version_id: str, body: VersionLabel,request:Request):
+        owner=user(request)['id']
+        with accounts.transaction() as db:
+            updated=db.execute('UPDATE canvas_version_meta SET title=?,note=?,pinned=? WHERE user_id=? AND version_id=?',
+                               (body.title,body.note,int(body.pinned),owner,version_id))
+            if not updated.rowcount:
+                raise HTTPException(404,'手动版本不存在')
+        return {'ok':True}
+
+    @app.delete('/canvas/versions/{version_id}')
+    def delete_manual_version(version_id: str,request:Request):
+        owner=user(request)['id']
+        with accounts.transaction() as db:
+            deleted=db.execute('DELETE FROM canvas_version_meta WHERE user_id=? AND version_id=?',(owner,version_id))
+            if not deleted.rowcount:
+                raise HTTPException(404,'手动版本不存在')
+            db.execute('DELETE FROM canvas_versions WHERE user_id=? AND id=?',(owner,version_id))
+        return {'ok':True}
+
+    @app.get('/canvas/versions/{version_id}/compare')
+    def compare_version(version_id:str, project_id:str, request:Request):
+        owner=user(request)['id']
+        previous=version_project(owner,version_id,project_id)
+        current=canvas.project(owner,project_id)
+        return {'changes':version_changes(previous,current)}
 
     @app.post('/canvas/checkpoint')
     def checkpoint(request:Request):

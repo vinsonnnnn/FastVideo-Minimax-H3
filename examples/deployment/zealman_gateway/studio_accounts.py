@@ -23,6 +23,8 @@ from fastapi import HTTPException, Request, UploadFile, File
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from studio_ratios import IMAGE_RATIOS, ORIGINAL_RATIOS, VIDEO_RATIOS, video_dimensions
+
 CURRENT_USER = contextvars.ContextVar('lichtv_user', default=None)
 PACKAGES = [{'id': 'p20', 'credits': 20, 'price_cents': 200},
             {'id': 'p100', 'credits': 100, 'price_cents': 950},
@@ -171,7 +173,7 @@ class Accounts:
 
     def create_job(self, user, body, payload, seconds):
         fingerprint=dict(body)
-        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength'):
+        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
         content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
@@ -196,7 +198,7 @@ class Accounts:
             db.execute('INSERT INTO jobs(id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,created_at,updated_at) '
                        "VALUES(?,?,?,?,?,?,?,?, 'queued',?,?)", (job_id, user['id'], body['idempotency_key'], body_hash,
                         body['workflow_id'], seconds, cost, json.dumps(payload, ensure_ascii=False), stamp, stamp))
-            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id') if body.get(key)}
+            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id','asset_view') if body.get(key)}
             db.execute('UPDATE jobs SET input_json=? WHERE id=?',(content,job_id))
             if context:
                 db.execute('UPDATE jobs SET context_json=? WHERE id=?',(json.dumps(context),job_id))
@@ -308,16 +310,8 @@ class StatusInput(Input):
 
 
 VIDEO_QUALITIES = (0.4, 0.9, 2.0)
-VIDEO_RATIOS = {'16:9 (Widescreen)': 16/9, '9:16 (Portrait Widescreen)': 9/16, '1:1 (Square)': 1}
-IMAGE_RATIOS = VIDEO_RATIOS | {'2:3':2/3,'3:4':3/4,'4:3':4/3,'3:2':3/2,'21:9':21/9}
+
 REFERENCE_STRENGTH_FIELDS = {'denoise','reference_strength','ref_strength'}
-
-
-def video_dimensions(aspect_ratio, megapixels):
-    import math
-    ratio = VIDEO_RATIOS[aspect_ratio]
-    pixels = 1024 * 1024 * megapixels
-    return tuple(round(math.sqrt(area) / 32) * 32 for area in (pixels * ratio, pixels / ratio))
 
 
 def video_qualities(plan):
@@ -329,6 +323,7 @@ def video_qualities(plan):
 
 class Generation(Input):
     asset_key: str | None = Field(default=None,max_length=64)
+    asset_view: str | None = Field(default=None,pattern=r'^(turnaround|side|back)$')
     workflow_id: str = Field(min_length=1, max_length=200)
     prompt: str = Field(min_length=1, max_length=20000)
     seconds: StrictInt = Field(default=5, ge=1, le=15)
@@ -337,7 +332,7 @@ class Generation(Input):
     script_id: str | None = None
     project_id: str | None = None
     scene_id: str | None = None
-    aspect_ratio: str | None = Field(default=None, pattern=r'^(16:9 \(Widescreen\)|9:16 \(Portrait Widescreen\)|1:1 \(Square\)|2:3|3:4|4:3|3:2|21:9)$')
+    aspect_ratio: str | None = Field(default=None, max_length=80)
     megapixels: float | None = Field(default=None, ge=0.15, le=2)
     reference_strength: float | None = Field(default=None,ge=0,le=1,allow_inf_nan=False)
     idempotency_key: str = Field(min_length=8, max_length=100)
@@ -367,8 +362,14 @@ class Runtime:
         if plan.get('duration_key') and body.megapixels is not None and body.megapixels not in video_qualities(plan):
             raise HTTPException(422, '该视频工作流未开放所选分辨率')
         field_names={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
-        if body.aspect_ratio and body.aspect_ratio not in VIDEO_RATIOS:
-            if plan.get('duration_key') or not ({'width','height'}<=field_names or {'自定义宽','自定义高'}<=field_names):
+        if body.aspect_ratio:
+            supported = VIDEO_RATIOS if plan.get('duration_key') else ORIGINAL_RATIOS
+            if plan.get('duration_key') and body.aspect_ratio in IMAGE_RATIOS:
+                full_ratio = next(key for key in VIDEO_RATIOS if key.split()[0] == body.aspect_ratio.split()[0])
+                body = body.model_copy(update={'aspect_ratio': full_ratio})
+            if not plan.get('duration_key') and ({'width','height'}<=field_names or {'自定义宽','自定义高'}<=field_names):
+                supported = IMAGE_RATIOS
+            if body.aspect_ratio not in supported:
                 raise HTTPException(422,'当前工作流不支持该画幅')
         if body.reference_strength is not None and (plan.get('duration_key') or not field_names & REFERENCE_STRENGTH_FIELDS):
             raise HTTPException(422,'当前工作流没有可调参考强度')
@@ -498,6 +499,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
     if start_worker:
         runtime.fleet.acquire()
     app.state.accounts, app.state.account_runtime = accounts, runtime
+    from studio_text_queue import TextQueue
+    app.state.canvas_text_queue = TextQueue()
 
     def user(request):
         result = accounts.authenticate(request.cookies.get(COOKIE))

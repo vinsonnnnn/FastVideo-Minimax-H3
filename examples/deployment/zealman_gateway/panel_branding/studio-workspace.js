@@ -4,7 +4,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const state = {novels:[],scripts:[],providers:[],defaults:{},workflows:[],novel:null,script:null,
     exportProjectId:'',exportProjectTitle:'',imageMode:'local',workflow:null,workflowConfig:null,imagePrompt:'',imageRefs:[],uploadingRefs:false,imageURL:sessionStorage.getItem('lichtv-last-image')||'',
-    selectedVideos:[],videos:[],manualVideos:[],videoURL:'',busy:'',imageStatus:'',draft:null,providerId:null,model:null,imageRatio:'16:9',imageQuality:'0.4',draftTitle:'LichTV短剧',draftRoot:localStorage.getItem('lichtv-draft-root')||'C:\\Users\\Administrator\\AppData\\Local\\JianyingPro\\User Data\\Projects\\com.lveditor.draft',draftRatio:'portrait',view:'home'};
+    apiImageCount:1,imageResults:[],selectedVideos:[],videos:[],manualVideos:[],videoURL:'',busy:'',imageStatus:'',draft:null,providerId:null,model:null,imageRatio:'16:9',imageQuality:'0.4',draftTitle:'LichTV短剧',draftRoot:localStorage.getItem('lichtv-draft-root')||'C:\\Users\\Administrator\\AppData\\Local\\JianyingPro\\User Data\\Projects\\com.lveditor.draft',draftRatio:'portrait',view:'home'};
   const service = '/studio-api';
   async function request(path, options={}) {
     const response = await fetch(service + path, {cache:'no-store',...options});
@@ -14,12 +14,13 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     return data;
   }
   const json = (method, body) => ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const tabs = {'16:9':'横屏','9:16':'竖屏','1:1':'方形','2:3':'竖幅','3:4':'竖幅','4:3':'横幅','3:2':'横幅','21:9':'超宽'};
+  const options=window.__LICHTV_RATIOS__;
+  const tabs=Object.fromEntries(options.map(option=>[option.key.split(' ')[0],option.label]));
   const ratios = {'16:9':'16:9 (Widescreen)','9:16':'9:16 (Portrait Widescreen)','1:1':'1:1 (Square)'};
   const taskBoard = createImageTasks({request,json,modal,toast,edit:restoreImageJob});
   let imageTimer;
   function allowedRatios(){
-    return state.imageMode==='api'?Object.keys(ratios):(state.workflow?.aspect_ratios||[]).map(value=>value.split(' ')[0]);
+    return state.imageMode==='api'?Object.keys(tabs):(state.workflow?.aspect_ratios||[]).map(value=>value.split(' ')[0]);
   }
   function allowedQualities(){
     return state.imageMode==='api'?[]:(state.workflow?.qualities||[]).map(String);
@@ -31,10 +32,17 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   }
   function preference(save=false){
     const id=projectId()||'standalone', key='lichtv:image-preference:'+id;
-    if(save&&id)localStorage.setItem(key,JSON.stringify([state.imageRatio,state.imageQuality]));
+    if(save){
+      localStorage.setItem(key,JSON.stringify([state.imageRatio,state.imageQuality]));
+      const ratio=options.find(option=>option.key.split(' ')[0]===state.imageRatio);
+      if(ratio)localStorage.setItem('lichtv-ratio-'+id,JSON.stringify(ratio.key));
+    }
     if(!save&&state.imagePreference!==id){
       state.imagePreference=id;
-      try { [state.imageRatio,state.imageQuality]=JSON.parse(localStorage.getItem(key))||['16:9','0.4']; }
+      try {
+        const shared=JSON.parse(localStorage.getItem('lichtv-ratio-'+id))?.split(' ')[0];
+        [state.imageRatio,state.imageQuality]=JSON.parse(localStorage.getItem(key))||[shared||'16:9','0.4'];
+      }
       catch { [state.imageRatio,state.imageQuality]=['16:9','0.4']; }
     }
     fitOptions();
@@ -137,14 +145,14 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       button('生图任务 <span class="ws-image-job-count" hidden></span>','image-tasks','clock')+button('模型与API分组','image-models','settings'))+
       `<section class="ws-panel ws-image-studio"><div class="ws-image-toolbar"><div class="ws-segment"><button data-ws-action="image-local" class="${state.imageMode==='local'?'selected':''}">${icon('layers')}ComfyUI 工作流</button><button data-ws-action="image-api" class="${state.imageMode==='api'?'selected':''}">${icon('cloud')}API 生图</button></div><span class="ws-tag ${state.imageMode==='local'?'ws-green':''}">${state.imageMode==='local'?'本机工作流':provider?'已配置API分组':'尚未配置API'}</span></div>
       <div class="ws-image-grid"><aside class="ws-image-controls">${state.imageMode==='local'?`<label class="ws-label">选择生图工作流<select id="ws-image-workflow" ${state.uploadingRefs||state.busy==='image'?'disabled':''}>${state.workflows.map(w=>`<option value="${esc(w.id)}" ${current?.id===w.id?'selected':''}>${esc(w.name||w.id)}</option>`).join('')}</select></label><p class="ws-helper">图片任务进入 GPU 队列。生成后可在「我的图片素材」中复用。</p>`:
-      `<label class="ws-label">API分组<select id="ws-image-provider"><option value="">请选择已配置分组</option>${providers.map(p=>`<option value="${p.id}" ${provider?.id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="ws-label">图像模型<select id="ws-image-model">${(provider?.models||[]).map(m=>`<option ${m===(state.model||selected?.model)?'selected':''}>${esc(m)}</option>`).join('')}</select></label>${providers.length?'':button('添加API分组','image-models','plus')}`}
+      `<label class="ws-label">API分组<select id="ws-image-provider"><option value="">请选择已配置分组</option>${providers.map(p=>`<option value="${p.id}" ${provider?.id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="ws-label">图像模型<select id="ws-image-model">${(provider?.models||[]).map(m=>`<option ${m===(state.model||selected?.model)?'selected':''}>${esc(m)}</option>`).join('')}</select></label>${providers.length?'':button('添加API分组','image-models','plus')}<label class="ws-label">出图数量<select id="ws-image-count">${[1,2,3,4].map(value=>`<option ${value===state.apiImageCount?'selected':''}>${value}</option>`).join('')}</select></label>`}
       <label class="ws-label">画面描述<textarea id="ws-image-prompt" rows="7" maxlength="${promptLimit()}" placeholder="描述人物、场景、构图与光线…">${esc(state.imagePrompt)}</textarea></label>
       <div class="ws-image-task-actions">${button('清空','image-clear','trash')}${button('撤销清空','image-undo','undo',false,state.previousImagePrompt?'':'disabled')}${button('历史和示例','image-prompts','book')}<small id="ws-image-char-count">${state.imagePrompt.length} / ${promptLimit()}</small></div>
-      <div class="ws-inline-fields"><label class="ws-label">画幅<select id="ws-image-ratio" ${allowedRatios().length?'':'disabled'}>${state.imageRatio?'':'<option value="">工作流默认</option>'}${Object.entries(tabs).map(([value,label])=>`<option value="${value}" ${state.imageRatio===value?'selected':''} ${allowedRatios().includes(value)?'':'disabled'}>${value} ${label}</option>`).join('')}</select></label><label class="ws-label">基础尺寸<select id="ws-image-quality" ${allowedQualities().length?'':'disabled'}>${state.imageQuality?'':'<option value="">模型默认</option>'}${['0.4','1','2'].map(value=>`<option value="${value}" ${state.imageQuality===value?'selected':''} ${allowedQualities().includes(value)?'':'disabled'}>${value} MP</option>`).join('')}</select></label></div>
+      <div class="ws-inline-fields"><label class="ws-label">画幅<select id="ws-image-ratio" ${allowedRatios().length?'':'disabled'}>${state.imageRatio?'':'<option value="">工作流默认</option>'}${Object.entries(tabs).map(([value,label])=>`<option value="${value}" ${state.imageRatio===value?'selected':''} ${allowedRatios().includes(value)?'':'disabled'}>${label}</option>`).join('')}</select></label><label class="ws-label">基础尺寸<select id="ws-image-quality" ${allowedQualities().length?'':'disabled'}>${state.imageQuality?'':'<option value="">模型默认</option>'}${['0.4','1','2'].map(value=>`<option value="${value}" ${state.imageQuality===value?'selected':''} ${allowedQualities().includes(value)?'':'disabled'}>${value} MP</option>`).join('')}</select></label></div>
       <p class="ws-helper">${state.imageMode==='local'?'灰色选项由当前工作流限制。支持更多比例的工作流包括 D18、C19、T10。较高 MP 通常耗时更长，二采与放大会改变交付尺寸。平台生图当前为 0 积分。':'可选画幅转换为供应商支持的基础尺寸，具体取决于模型。'}</p>
       ${imageReferences(current)}
       <button class="ws-button ws-primary ws-generate" data-ws-action="generate-image" ${state.uploadingRefs||state.busy==='image'||state.imageMode==='local'&&(!current||current.reference_required&&!state.imageRefs.slice(0,current.reference_slots).some(Boolean))?'disabled':''}>${icon('sparkle')}${state.busy==='image'?'正在生成…':'生成图像'}</button><p class="ws-helper">${state.imageMode==='local'?'生成会占用当前5090；二采或放大可能改变最终尺寸。':'外部API费用按供应商规则结算。'}</p></aside>
-      <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果"><a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>${state.imageResults?.length?`<div class="ws-image-thumbnails">${state.imageResults.map((url,i)=>`<button type="button" data-ws-action="image-result" data-index="${i}" aria-label="查看结果 ${i+1}"><img src="${esc(url)}" alt="结果 ${i+1}"></button>`).join('')}</div><div class="ws-image-task-actions">${button('保存到我的图片素材','image-save','save')}${button('下载当前','image-download','download')}${button('下载本次全部','image-download-all','download',false,state.imageResults.length>1?'':'disabled')}</div>`:''}`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
+      <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果"><a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>${(state.imageResults?.length||state.imageURL.includes('/studio-api/'))?`<div class="ws-image-thumbnails">${state.imageResults.map((url,i)=>`<button type="button" data-ws-action="image-result" data-index="${i}" aria-label="查看结果 ${i+1}"><img src="${esc(url)}" alt="结果 ${i+1}"></button>`).join('')}</div><div class="ws-image-task-actions">${button('保存到我的图片素材','image-save','save')}${button('下载当前','image-download','download')}${button('下载本次全部','image-download-all','download',false,state.imageResults.length>1?'':'disabled')}</div>`:''}`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
   }
   function exportView(){
     return heading('EDITING HANDOFF','让生成的镜头，走进剪辑时间线。',state.exportProjectId?'当前项目：'+esc(state.exportProjectTitle)+' · 按分镜顺序选择成片':'按选取顺序生成可编辑的剪映草稿包，保留视频素材和原音轨。',button('刷新成片','refresh-videos','refresh'))+
@@ -179,7 +187,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   function paste(kind){modal('粘贴'+(kind==='novel'?'小说':'剧本'),`<label class="ws-label">名称<input name="title" required maxlength="120" placeholder="输入作品名称"></label><label class="ws-label">正文<textarea name="text" rows="14" required maxlength="${kind==='novel'?2000000:500000}" placeholder="直接粘贴完整正文；小说最多200万字，剧本最多50万字。"></textarea></label><footer><button type="submit" class="ws-button ws-primary">保存${kind==='novel'?'小说':'剧本'}</button></footer>`,async form=>{const item=await request('/documents/paste',json('POST',{kind,title:form.elements.title.value,text:form.elements.text.value}));if(kind==='novel')state.novel=item;else state.script=item;await load();go(kind==='novel'?'novels':'scripts');toast('正文已保存');});}
   function adaptDialog(){
     if(!state.novel)throw Error('请先选择原著');
-    const selected=state.defaults.text;if(!selected){modelDialog('text');toast('请配置文本模型并设为默认，再用 Skill 改编',true);return;}
+    const selected=state.stage_models?.script||state.defaults.text;if(!selected){modelDialog('text');toast('请配置文本模型并设为默认，再用 Skill 改编',true);return;}
     const length=state.novel.text.length;
     modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。</p><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
       const start=Number(form.elements.start.value)-1,end=Number(form.elements.end.value);if(end<=start||end-start>30000)throw Error('每批请选择1–30000字原文');
@@ -312,10 +320,18 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
         const providerId=state.providerId||state.defaults.image?.provider_id;
         const model=state.model||document.querySelector('#ws-image-model')?.value||state.defaults.image?.model;
         if(!providerId||!model)throw Error('请先配置API分组并选择图像模型');
-        const ratio=state.imageRatio;
-        const size=ratio==='16:9'?'1536x1024':ratio==='9:16'?'1024x1536':'1024x1024';
-        state.imageURL=(await request('/image',json('POST',{provider_id:providerId,model,prompt:state.imagePrompt,size}))).url;
-        state.imageResults=state.imageURL.startsWith('/studio-api/canvas/assets/')?[state.imageURL]:[];state.imageContext={};state.lastImageJob=null;
+        const sizes={'16:9':'1536x1024','9:16':'1024x1536','1:1':'1024x1024',
+          '4:3':'1024x768','3:4':'768x1024','2:3':'1024x1536','3:2':'1536x1024','21:9':'1792x768'};
+        const size=sizes[state.imageRatio]||sizes['1:1'];
+        const project_id=projectId()||undefined;
+        const result=await request('/image',json('POST',{provider_id:providerId,model,prompt:state.imagePrompt,size,project_id,count:state.apiImageCount}));
+        state.imageURL=result.url;
+        state.imageResults=(result.items||[result]).map(item=>item.url);
+        if(project_id){
+          const files=await fetch('/api/h3-canvas').then(response=>response.json()).catch(()=>null);
+          state.imageContext={project_title:files?.files?.canvas?.projects?.find(project=>project.id===project_id)?.title};
+        }else state.imageContext={};
+        state.lastImageJob=null;
         sessionStorage.setItem('lichtv-last-image',state.imageURL);state.imageStatus='图像已生成';
       }
     }catch(error){state.imageStatus=error.message;throw error;}
@@ -334,7 +350,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     });
   }
   async function imageOutput(action){
-    const images=action==='image-download'?[state.imageURL]:state.imageResults;
+    const images=action==='image-download'||!state.imageResults.length?[state.imageURL]:state.imageResults;
     if(!images?.length)throw Error('暂无可保存的生成结果');
     const body={images,title:state.imageContext?.project_title||'LichTV 生图',shot:state.imageContext?.label||''};
     if(action==='image-save'){
@@ -361,7 +377,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       case 'folder-novel':document.querySelector('#ws-novel-folder').click();break;
       case 'folder-script':document.querySelector('#ws-script-folder').click();break;
       case 'generate-novel': {
-        if(!state.defaults.text){modelDialog('text');toast('保存并设为默认后，即可生成小说',true);break;}
+        if(!state.stage_models?.novel&&!state.defaults.text){modelDialog('text');toast('保存并设为默认后，即可生成小说',true);break;}
         modal('AI 写小说',`<label class="ws-label">标题（可选）<input name="title" maxlength="120"></label><label class="ws-label">故事创意<textarea name="idea" rows="6" maxlength="4000" required placeholder="写下人物、冲突与结局方向"></textarea></label><footer><button class="ws-button ws-primary" type="submit">生成并保存小说</button></footer>`,async form=>{
           state.novel=await request('/novels/generate',json('POST',{title:form.elements.title.value,idea:form.elements.idea.value}));
           await load();go('novels');toast('小说已保存，可继续改编剧本');
@@ -424,6 +440,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       for(const kind of ['novel','script'])for(const type of ['file','folder'])if(event.target.id===`ws-${kind}-${type}`)await importFiles(kind,event.target.files,type==='folder');
       if(event.target.id==='ws-image-workflow'){state.workflow=state.workflows.find(w=>w.id===event.target.value);state.referenceStrength=null;state.imagePreference=null;preference();refresh();}
       if(event.target.id==='ws-image-provider'){state.providerId=event.target.value;state.model=null;refresh();}
+      if(event.target.id==='ws-image-count')state.apiImageCount=Number(event.target.value);
       if(event.target.id==='ws-image-model')state.model=event.target.value;
       if(event.target.id==='ws-image-ratio'){state.imageRatio=event.target.value;preference(true);}
       if(event.target.id==='ws-image-quality'){state.imageQuality=event.target.value;preference(true);}

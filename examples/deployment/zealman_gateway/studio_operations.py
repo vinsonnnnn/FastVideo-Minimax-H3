@@ -17,6 +17,7 @@ TEXT_PRESETS = {
 class TextPresetInput(BaseModel):
     model: str = Field(min_length=1,max_length=150,pattern=r'^[a-zA-Z0-9_.-]+$')
     api_key: str = Field(default='',max_length=2000)
+    extra_api_keys: list[str] | None = Field(default=None,max_length=8)
     clear: bool = False
 
 
@@ -58,7 +59,7 @@ class Operations:
             key=value.get('api_key','')
             if key or not configured_only:
                 result.append({'id':identifier,'name':name,'kind':'text','base_url':base_url,'api_key':key,
-                               'models':[value.get('model',default_model)],'shared':True})
+                               'models':[value.get('model',default_model)],'api_keys':value.get('extra_api_keys',[]),'shared':True})
         return result
 
     def models(self):
@@ -80,7 +81,11 @@ class Operations:
             row=db.execute('SELECT payload FROM software_settings WHERE id=2').fetchone()
             current=json.loads(row['payload']) if row else {}
             key='' if body.clear else body.api_key.strip() or current.get(identifier,{}).get('api_key','')
-            current[identifier]={'model':body.model,'api_key':key}
+            extra = current.get(identifier,{}).get('extra_api_keys',[]) if body.extra_api_keys is None else body.extra_api_keys
+            if any(len(item)>2000 or '\n' in item for item in extra):
+                raise HTTPException(422,'密钥格式不正确，请每行填一个')
+            current[identifier]={'model':body.model,'api_key':key,
+                                 'extra_api_keys':[] if body.clear else list(dict.fromkeys(k.strip() for k in extra if k.strip()))}
             db.execute('INSERT OR REPLACE INTO software_settings VALUES(2,?)',(json.dumps(current),))
             db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',
                        (user['id'],'更新 '+TEXT_PRESETS[identifier][0]+' 文本模型配置',time.time()))
@@ -135,7 +140,7 @@ def install(app,accounts,runtime,user):
     @app.get('/software/text-presets')
     def presets(request: Request):
         ops.authorize(user(request))
-        return {'items':[{k:v for k,v in item.items() if k!='api_key'} | {'configured':bool(item['api_key'])}
+        return {'items':[{k:v for k,v in item.items() if k not in ('api_key','api_keys')} | {'configured':bool(item['api_key']),'extra_key_count':len(item.get('api_keys',[]))}
                          for item in ops.presets(configured_only=False)]}
 
     @app.put('/software/text-presets/{identifier}')

@@ -125,6 +125,9 @@ def parse_jsonl(text,project,limit):
             if row['type']!=expected:raise HTTPException(502,'导演资产类型与清单不一致')
             defined.add(name);rows.append(row);continue
         seen_cards=True
+        reason = row.pop('duration_reason', '')
+        if not isinstance(reason, str):
+            reason = ''
         if set(row)!={'no','duration','prompt'} or type(row.get('no')) is not int or row['no']!=len(shots)+1 or type(row.get('duration')) is not int or not 1<=row['duration']<=15 or not isinstance(row.get('prompt'),str):
             raise HTTPException(502,'卡片编号须连续，时长须为1–15整数秒')
         used=[]
@@ -158,7 +161,7 @@ def parse_jsonl(text,project,limit):
                 defined.add(name)
         cards.append({**row,'prompt':prompt})
         shots.append({'title':'镜头'+str(row['no']),'prompt':prompt,'seconds':row['duration'],
-                      'asset_keys':[mapping[name]['key'] for name in used]})
+                      'duration_reason':reason.strip()[:350], 'asset_keys':[mapping[name]['key'] for name in used]})
     if not shots or len(shots)>limit:raise HTTPException(502,'卡片数量为空或超过本批上限')
     return rows+cards,shots
 
@@ -187,13 +190,43 @@ class Director:
         script=self.canvas.script(account['id'],project.get('script_id'))
         if len(script['text'])>30000:raise HTTPException(400,'每批导演分镜限3万字，请按集拆分')
         if not project.get('production_assets'):raise HTTPException(422,'请先建立资产清单')
-        provider,model=self.app.state.story.model(body)
+        provider,model=self.app.state.story.model(body, stage='storyboard')
         material={'script':script['text'],'assets':[{'alias':name,**item} for name,item in aliases(project).items()], 'max_cards':body.shot_count,'target_seconds_per_card':body.seconds}
+        instructions = {
+            'semantic':'按语义、场景切换、关键动作和说话轮次拆镜。合并同场景的连续叙述，不按句强制切镜。',
+            'sentence':'按句切镜，当连续句构成同一动作或超过镜头上限时合并并保留原意。',
+            'time':f'优先遵守单镜时长上限 {body.seconds} 秒，较长台词拆成连续镜头。',
+            'count':f'尽量输出 {body.shot_count} 个镜头，使主要动作和对话节奏清晰。',
+        }
+        timing = instructions[body.mode]+(f' 镜头平均目标 {body.seconds} 秒，动作为主的短一些，情绪和对话留有反应时间。'
+            ' 卡片行另给一个简短的 duration_reason 字符串，说明该镜头时长如何匹配动作、对白或停顿。')
+        if body.total_seconds:
+            timing += f' 所有镜头加起来必须恰好 {body.total_seconds} 秒。'
+            if body.total_seconds > body.shot_count*(body.seconds if body.mode=='time' else 15):
+                raise HTTPException(422,'总时长与镜头数或单镜上限不匹配')
         response=self.app.state.story.services['remote_json'](provider,'/chat/completions',{'model':model,'messages':[
-            {'role':'system','content':director_prompt(style_for(project))}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
+            {'role':'system','content':director_prompt(style_for(project))+'\n节奏要求：'+timing}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
         rows,shots=parse_jsonl(completion_text(response),project,body.shot_count)
+        max_seconds=body.seconds if body.mode=='time' else 15
+        if body.mode=='time' or body.total_seconds:
+            durations=[min(shot['seconds'], max_seconds) for shot in shots]
+            if body.total_seconds:
+                if not len(shots)<=body.total_seconds<=len(shots)*max_seconds:
+                    raise HTTPException(502,'模型返回的镜头数无法适配本次总时长，请调整镜头上限后重试')
+                while sum(durations)!=body.total_seconds:
+                    direction=1 if sum(durations)<body.total_seconds else -1
+                    target=next(i for i in sorted(range(len(shots)),key=lambda i:direction*durations[i])
+                                if 1<=durations[i]+direction<=max_seconds)
+                    durations[target]+=direction
+            for shot, row, duration in zip(shots,rows[-len(shots):],durations,strict=True):
+                shot['seconds']=row['duration']=duration
+        for shot in shots:
+            pacing=shot['duration_reason'] or '按对白、动作和情绪节奏给出的建议时长'
+            if body.mode=='time':pacing+=f'（单镜上限 {max_seconds} 秒）'
+            if body.total_seconds:pacing+=f'，已对齐全段 {body.total_seconds} 秒'
+            shot['duration_reason']=pacing
         result=self.app.state.story.save_shots(account['id'],project['id'],[ShotSpec(**shot) for shot in shots],new_plan=True)
-        def stamp(p):p.update(director_skill=DIRECTOR_ID,director_jsonl=rows)
+        def stamp(p):p.update(director_skill=DIRECTOR_ID,director_jsonl=rows,storyboard_settings=body.model_dump(include={'shot_count','seconds','mode','total_seconds'}))
         result=self.app.state.story.mutate(account['id'],project['id'],stamp)
         return {'project':result}
 
@@ -394,6 +427,20 @@ class Director:
 
 def install(app,accounts,runtime,user):
     director=Director(app,runtime);app.state.director=runtime.director=director
+    @app.post('/production/projects/{project_id}/style/recommend')
+    def recommend_style(project_id: str, request: Request):
+        from studio_story import ModelChoice
+        owner=user(request)['id']
+        project=runtime.canvas.project(owner,project_id)
+        script=runtime.canvas.script(owner,project.get('script_id'))
+        result=app.state.story.ask(ModelChoice(),'按剧本文本从候选列表选择一种视觉风格，返回 style_id 和简短 reason。',
+              json.dumps({'script':script['text'][:6000], 'choices':[{'id':s['id'],'name':s['name']} for s in STYLES]},ensure_ascii=False),
+              stage='style')
+        style=next((item for item in STYLES if item['id']==result.get('style_id')),None)
+        if not style:
+            raise HTTPException(502,'模型没有返回可用风格')
+        return {'style':style,'reason':str(result.get('reason') or '')[:300]}
+
     @app.put('/production/projects/{project_id}/style')
     def save_style(project_id:str,body:StyleInput,request:Request):
         style=next((dict(s) for s in STYLES if s['id']==body.style_id),None)

@@ -160,3 +160,19 @@ html.liancheng-creator #studio-sidebar { background:#101011!important; backgroun
 .nc-node{position:absolute;padding:9px;border:1px solid #3a5749;border-radius:10px;background:#192720;color:#e4f5eb;display:grid;gap:8px;cursor:default;box-shadow:0 6px 18px #0005}.nc-node.is-selected{outline:2px solid #a7e5c9}.nc-node header,.nc-node footer,.nc-options{display:flex;align-items:center;gap:5px}.nc-node small{white-space:nowrap;color:#9cc4b1}.nc-node header{cursor:move}.nc-node footer{justify-content:space-between}.nc-node textarea,.nc-node header input,.nc-node select{width:100%}.nc-node footer input:not([type=checkbox]){width:62px}.nc-options>input{width:57px}.nc-node header input{flex:1}.nc-thumb{height:70px;background:#101a15;border-radius:6px;display:grid;place-items:center;color:#9bafa4}.nc-thumb img{width:100%;height:70px;object-fit:cover;border-radius:6px}
 .nc-port{width:15px;height:15px;border-radius:50%;background:#77c7a5;border:2px solid #d3f4e6;position:absolute;top:24px;cursor:crosshair}.nc-port.in{left:-8px}.nc-port.out{right:-8px}.nc-port.active{background:#edc681}.nc-links{display:flex;flex-wrap:wrap;gap:4px}.nc-selection-box{position:absolute;pointer-events:none;background:#a4ebcb2b;border:1px solid #a4ebcb}.nc-stats{position:sticky;bottom:0;background:#192920;border:1px solid #3a5749;border-radius:8px;padding:8px 12px;color:#cde6d9}.nc-status{color:#a7cdb9}
 @media(max-width:640px){.nc-layout{grid-template-columns:1fr}.nc-library{min-height:0;height:170px;border-right:0;border-bottom:1px solid #304238}.nc-palette{display:flex;flex-wrap:wrap}.nc-viewport{min-height:400px}}
+
+.st-step-api{display:flex;justify-content:flex-end;margin:-8px 0 12px}
+.st-rail-toggle{margin:0 0 12px;border:1px solid #3b4d44;background:#18221d;color:#b0d8c5;border-radius:7px;padding:5px}
+@media(min-width:768px){
+ html.st-rail-collapsed{--st-rail:58px}
+ .st-rail-collapsed #studio-sidebar{padding-left:8px;padding-right:8px;transition:width .18s}
+ .st-rail-collapsed #studio-sidebar:hover,.st-rail-collapsed #studio-sidebar:focus-within{width:220px}
+ .st-rail-collapsed #studio-sidebar:not(:hover):not(:focus-within) :is(.st-brand strong,.st-nav-button span,#st-nav-search,summary,footer){display:none}
+ .st-rail-collapsed #studio-sidebar:not(:hover):not(:focus-within) .st-nav-button{justify-content:center;padding-inline:0}
+}
+body.nc-is-fullscreen :is(#studio-sidebar,#studio-mobile-menu,#st-announcement,.nc-workspace>.ws-heading,.st-topbar){display:none!important}
+body.nc-is-fullscreen #studio-surface{inset:0!important;padding:0!important}
+body.nc-is-fullscreen #studio-surface>.st-container{max-width:none;padding:10px;height:100dvh}
+body.nc-is-fullscreen .nc-workspace{display:flex;flex-direction:column;height:100%}
+body.nc-is-fullscreen .nc-layout{flex:1;min-height:0}
+body.nc-is-fullscreen :is(.nc-viewport,.nc-library){height:100%;min-height:0}
