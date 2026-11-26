@@ -38,6 +38,11 @@ def test_node_links_drive_submission_and_preserve_other_accounts(env):
     snapshot.update(revision=1,edges=[])
     assert owner.put(path,json=snapshot).status_code==200
     result=owner.post(path+'/generate',json={'shots':['shot1'],'request_id':'test-node-unlink','revision':2}).json()
+    assert not result['jobs'] and '没有关联' in result['errors'][0]['detail']
+    shots[0].update(workflow=TEXT_WORKFLOW,prompt='阳光照进空房间')
+    snapshot.update(revision=2)
+    assert owner.put(path,json=snapshot).is_success
+    result=owner.post(path+'/generate',json={'shots':['shot1'],'request_id':'test-node-text','revision':3}).json()
     assert result['jobs'][0]['workflow']==TEXT_WORKFLOW
 
 

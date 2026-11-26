@@ -7,6 +7,8 @@ import argparse
 import json
 from pathlib import Path
 
+POSTPROCESS={'API-M20-RelayVSR视频高速超分2x','API-Z10-专业视频补帧'}
+
 VIDEO_DURATION = {
     'API-U03-minimax_h3_light2v-文生视频加速版API-V2': '141:value',
     'API-U03-minimax_h3_文生视频基础版API-V2': '139:value',
@@ -14,13 +16,16 @@ VIDEO_DURATION = {
     'API-U06V9-9图3音': '3892:seconds',
     'API-U22-9图3音': '403:seconds',
     'API-U30': '259:seconds',
+    'API-U06-9图版API-V5': '132:value',
+    'API-U08': '8:value',
+    'API-U32': '27:value',
 }
 
 
 def build(plans):
     result = []
     for item in plans:
-        if item['id'] not in VIDEO_DURATION and item['category'] != '图像':
+        if item['id'] not in VIDEO_DURATION and item['id'] not in POSTPROCESS and item['category'] != '图像':
             continue
         template = item['workflow_template']
         config = template['_api_config']
@@ -31,12 +36,12 @@ def build(plans):
                 continue
             node, field = key.rsplit(':', 1)
             alias = config.get('apiNames', {}).get(key, field)
-            if field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
+            if alias=='ref_video_0' or field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
                 inputs[alias] = None
                 template[node]['inputs'][field] = None
                 config['formValues'][key] = None
                 required |= not field.startswith('ref_')
-            if field in ('prompt', 'text', 'positive'):
+            if field in ('prompt', 'text', 'positive') or alias == 'prompt':
                 inputs[alias] = ''
                 template[node]['inputs'][field] = ''
                 config['formValues'][key] = ''
@@ -52,7 +57,7 @@ def build(plans):
         result.append({'id': item['id'], 'submit_workflow_id': item['submit_workflow_id'],
                        'category': item['category'], 'input_values': inputs,
                        'workflow_template': template, 'duration_key': VIDEO_DURATION.get(item['id']),
-                       'reference_required': required, 'image_slots': image_slots})
+                       'reference_required': required, 'image_slots': image_slots, 'postprocess': item['id'] in POSTPROCESS})
     return result
 
 

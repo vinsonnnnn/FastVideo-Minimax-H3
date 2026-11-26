@@ -48,6 +48,24 @@ class Generate(BaseModel):
     revision: int
 
 
+def valid_edge(source, target):
+    if source.id == target.id:
+        return False
+    return (source.kind != 'shot' and target.kind == 'shot'
+            or source.kind in ('character', 'prop') and target.kind == 'location')
+
+
+def shot_materials(nodes, edges, shot):
+    direct = [nodes[e.source] for e in edges if e.target == shot.id]
+    materials = {node.id:node for node in direct}
+    for scene in direct:
+        if scene.kind == 'location':
+            for edge in edges:
+                if edge.target == scene.id:
+                    materials.setdefault(edge.source, nodes[edge.source])
+    return list(materials.values())
+
+
 def install(app, accounts, runtime, user):
     canvas = runtime.canvas
     with accounts.connect() as db:
@@ -129,8 +147,8 @@ def install(app, accounts, runtime, user):
         nodes={n.id:n for n in body.nodes}
         pairs={(e.source,e.target) for e in body.edges}
         if len(nodes)!=len(body.nodes) or len(pairs)!=len(body.edges) or any(
-                a not in nodes or b not in nodes or nodes[a].kind=='shot' or nodes[b].kind!='shot' for a,b in pairs):
-            raise HTTPException(422,'连线必须从素材指向镜头，中间不能有重复连线')
+                a not in nodes or b not in nodes or not valid_edge(nodes[a], nodes[b]) for a,b in pairs):
+            raise HTTPException(422,'连线须从素材指向镜头，或从角色、道具指向场景。请检查重复连线')
         for image_id in {n.image_id for n in body.nodes if n.image_id}:
             canvas.asset(owner,image_id)
         for style_id in {n.style_id for n in body.nodes if n.style_id}:
@@ -155,14 +173,19 @@ def install(app, accounts, runtime, user):
         plans=[w for w in runtime.catalog if w.get('duration_key')]
         if len(set(body.shots))!=len(body.shots) or any(s not in nodes or nodes[s].kind!='shot' for s in body.shots):
             raise HTTPException(422,'请勾选当前画布上的镜头')
-        jobs,errors=[],[]
+        prepared,errors=[],[]
         for shot_id in body.shots:
             try:
                 shot=nodes[shot_id]
                 prompt=shot.prompt.strip()
                 if not prompt:
                     raise HTTPException(422,'请填写镜头提示词')
-                materials=[nodes[e.source] for e in graph.edges if e.target==shot_id]
+                scenes=[nodes[edge.source].name for edge in graph.edges if edge.target==shot_id and nodes[edge.source].kind=='location']
+                if len(scenes)>1:
+                    raise HTTPException(422,'镜头连接了多个场景（'+'、'.join(scenes)+'），请保留本镜头所属场景')
+                materials=shot_materials(nodes, graph.edges, shot)
+                if not materials and not shot.workflow:
+                    raise HTTPException(422,'没有关联场景或素材。请连线，或明确选择一个文生视频工作流')
                 # @提及用于把节点名称对齐到已连线图槽，不会绕过显式断线。
                 images=[]
                 for material in materials:
@@ -187,10 +210,17 @@ def install(app, accounts, runtime, user):
                 for name in sorted(naming,key=len,reverse=True):
                     prompt=prompt.replace('@{'+name+'}',naming[name])
                     prompt=re.sub(re.escape('@'+name)+r'(?![a-zA-Z0-9_:])',naming[name],prompt)
+                remaining = re.search(r'(?<![\w])@(?:\{([^}]+)\}|([^\s。！？，”’、；@]+))', prompt)
+                if remaining:
+                    name = next((n.name for n in nodes.values() if remaining[0].lstrip('@{').startswith(n.name)), None)
+                    raise HTTPException(422,f'素材「{name or remaining[0]}」未连入当前镜头，或有同名节点。请连线或注明版本')
                 if len(images)>9:
                     raise HTTPException(422,'每个镜头最多可连 9 张不同参考图')
+                selected=next((plan for plan in plans if plan['id']==shot.workflow),None)
+                if selected and bool(selected.get('reference_required'))!=bool(images):
+                    raise HTTPException(422,'所选工作流与当前参考图不匹配，请调整连线或切换工作流')
                 options=[p for p in plans if bool(p.get('reference_required'))==bool(images)]
-                plan=next((p for p in options if p['id']==shot.workflow),options[0] if options else None)
+                plan=selected or next(iter(options),None)
                 if not plan:
                     raise HTTPException(422,'当前参考图设置没有可用的工作流')
                 idem=body.request_id+'-'+shot_id
@@ -199,11 +229,15 @@ def install(app, accounts, runtime, user):
                 generation=Generation(workflow_id=plan['id'],prompt=prompt,seconds=shot.seconds,images=images,
                                       aspect_ratio=ratio,megapixels=quality,idempotency_key=secrets_key(idem))
                 payload,seconds=runtime.prepare(generation,account)
-                jobs.append(accounts.create_job(account,generation.model_dump() | {'node_graph_id':identifier,'node_shot_id':shot_id},payload,seconds))
+                prepared.append((generation, shot_id, payload, seconds))
             except HTTPException as error:
                 errors.append({'id':shot_id,'name':nodes[shot_id].name,'detail':error.detail})
+        if errors:
+            return {'jobs':[], 'errors':errors}
+        jobs = [accounts.create_job(account, generation.model_dump() | {'node_graph_id':identifier,'node_shot_id':shot_id},
+                                    payload, seconds) for generation,shot_id,payload,seconds in prepared]
         runtime.wake.set()
-        return {'jobs':jobs,'errors':errors}
+        return {'jobs':jobs,'errors':[]}
 
 
 def secrets_key(value):

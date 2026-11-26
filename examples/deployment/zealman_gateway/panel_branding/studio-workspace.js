@@ -136,6 +136,17 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       }
     } finally {state.uploadingRefs=false;refresh();}
   }
+  function workflowOptions(current){
+    const groups=new Map();
+    for(const w of state.workflows){
+      if(!groups.has(w.group))groups.set(w.group,[]);
+      groups.get(w.group).push(w);
+    }
+    return [...groups].map(([name,items])=>`<optgroup label="${esc(name||'生图')}">${items.map(w=>`<option value="${esc(w.id)}" ${current?.id===w.id?'selected':''}>${esc(w.title||w.id)} · ${esc(w.status||'')}</option>`).join('')}</optgroup>`).join('');
+  }
+  function alternativeSize(current){
+    return state.workflows.find(w=>w.id!==current?.id&&!w.reference_required&&(w.aspect_ratios?.length||0)>=8&&w.qualities?.length);
+  }
   function imageView(){
     const current=state.workflow;
     const providers=state.providers.filter(p=>p.kind==='image');
@@ -144,12 +155,13 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     return heading('VISUAL STUDIO','让角色与场景，先有一个模样。','本机ComfyUI工作流与外部API分开选择，模型来源与配置状态清晰可见。',
       button('生图任务 <span class="ws-image-job-count" hidden></span>','image-tasks','clock')+button('模型与API分组','image-models','settings'))+
       `<section class="ws-panel ws-image-studio"><div class="ws-image-toolbar"><div class="ws-segment"><button data-ws-action="image-local" class="${state.imageMode==='local'?'selected':''}">${icon('layers')}ComfyUI 工作流</button><button data-ws-action="image-api" class="${state.imageMode==='api'?'selected':''}">${icon('cloud')}API 生图</button></div><span class="ws-tag ${state.imageMode==='local'?'ws-green':''}">${state.imageMode==='local'?'本机工作流':provider?'已配置API分组':'尚未配置API'}</span></div>
-      <div class="ws-image-grid"><aside class="ws-image-controls">${state.imageMode==='local'?`<label class="ws-label">选择生图工作流<select id="ws-image-workflow" ${state.uploadingRefs||state.busy==='image'?'disabled':''}>${state.workflows.map(w=>`<option value="${esc(w.id)}" ${current?.id===w.id?'selected':''}>${esc(w.name||w.id)}</option>`).join('')}</select></label><p class="ws-helper">图片任务进入 GPU 队列。生成后可在「我的图片素材」中复用。</p>`:
+      <div class="ws-image-grid"><aside class="ws-image-controls">${state.imageMode==='local'?`<label class="ws-label">选择生图工作流<select id="ws-image-workflow" ${state.uploadingRefs||state.busy==='image'?'disabled':''}>${workflowOptions(current)}</select></label><p class="ws-helper">图片任务进入 GPU 队列。生成后可在「我的图片素材」中复用。</p>`:
       `<label class="ws-label">API分组<select id="ws-image-provider"><option value="">请选择已配置分组</option>${providers.map(p=>`<option value="${p.id}" ${provider?.id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="ws-label">图像模型<select id="ws-image-model">${(provider?.models||[]).map(m=>`<option ${m===(state.model||selected?.model)?'selected':''}>${esc(m)}</option>`).join('')}</select></label>${providers.length?'':button('添加API分组','image-models','plus')}<label class="ws-label">出图数量<select id="ws-image-count">${[1,2,3,4].map(value=>`<option ${value===state.apiImageCount?'selected':''}>${value}</option>`).join('')}</select></label>`}
-      <label class="ws-label">画面描述<textarea id="ws-image-prompt" rows="7" maxlength="${promptLimit()}" placeholder="描述人物、场景、构图与光线…">${esc(state.imagePrompt)}</textarea></label>
+      <label class="ws-label">画面描述<textarea id="ws-image-prompt" rows="7" maxlength="${promptLimit()}" placeholder="${current?.supports_prompt===false&&state.imageMode==='local'?'固定工作流根据参考图出图':'描述人物、场景、构图与光线…'}" ${current?.supports_prompt===false&&state.imageMode==='local'?'disabled':''}>${esc(state.imagePrompt)}</textarea></label>
       <div class="ws-image-task-actions">${button('清空','image-clear','trash')}${button('撤销清空','image-undo','undo',false,state.previousImagePrompt?'':'disabled')}${button('历史和示例','image-prompts','book')}<small id="ws-image-char-count">${state.imagePrompt.length} / ${promptLimit()}</small></div>
-      <div class="ws-inline-fields"><label class="ws-label">画幅<select id="ws-image-ratio" ${allowedRatios().length?'':'disabled'}>${state.imageRatio?'':'<option value="">工作流默认</option>'}${Object.entries(tabs).map(([value,label])=>`<option value="${value}" ${state.imageRatio===value?'selected':''} ${allowedRatios().includes(value)?'':'disabled'}>${label}</option>`).join('')}</select></label><label class="ws-label">基础尺寸<select id="ws-image-quality" ${allowedQualities().length?'':'disabled'}>${state.imageQuality?'':'<option value="">模型默认</option>'}${['0.4','1','2'].map(value=>`<option value="${value}" ${state.imageQuality===value?'selected':''} ${allowedQualities().includes(value)?'':'disabled'}>${value} MP</option>`).join('')}</select></label></div>
-      <p class="ws-helper">${state.imageMode==='local'?'灰色选项由当前工作流限制。支持更多比例的工作流包括 D18、C19、T10。较高 MP 通常耗时更长，二采与放大会改变交付尺寸。平台生图当前为 0 积分。':'可选画幅转换为供应商支持的基础尺寸，具体取决于模型。'}</p>
+      <div class="ws-inline-fields"><label class="ws-label">画幅<select id="ws-image-ratio" ${allowedRatios().length?'':'disabled'}>${state.imageRatio?'':'<option value="">工作流默认</option>'}${Object.entries(tabs).filter(([value])=>allowedRatios().includes(value)).map(([value,label])=>`<option value="${value}" ${state.imageRatio===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="ws-label">基础尺寸<select id="ws-image-quality" ${allowedQualities().length?'':'disabled'}>${state.imageQuality?'':'<option value="">模型默认</option>'}${allowedQualities().map(value=>`<option value="${value}" ${state.imageQuality===value?'selected':''}>${value} MP</option>`).join('')}</select></label></div>
+      <p class="ws-helper">${state.imageMode==='local'?esc([current?.execution,current?.billing,current?.estimated_seconds==null?'耗时待测速':('历史约 '+current.estimated_seconds+' 秒')].filter(Boolean).join(' · ')):'外部 API 是否接受该尺寸取决于供应商。'}</p>
+      ${state.imageMode==='local'&&allowedRatios().length<8&&alternativeSize(current)?`<p class="ws-helper">当前模板仅开放所列尺寸。<button type="button" class="ws-button" data-ws-action="image-switch-size" data-id="${esc(alternativeSize(current).id)}">切到 ${esc(alternativeSize(current).title)} 保留提示词</button></p>`:''}
       ${imageReferences(current)}
       <button class="ws-button ws-primary ws-generate" data-ws-action="generate-image" ${state.uploadingRefs||state.busy==='image'||state.imageMode==='local'&&(!current||current.reference_required&&!state.imageRefs.slice(0,current.reference_slots).some(Boolean))?'disabled':''}>${icon('sparkle')}${state.busy==='image'?'正在生成…':'生成图像'}</button><p class="ws-helper">${state.imageMode==='local'?'生成会占用当前5090；二采或放大可能改变最终尺寸。':'外部API费用按供应商规则结算。'}</p></aside>
       <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果"><a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>${(state.imageResults?.length||state.imageURL.includes('/studio-api/'))?`<div class="ws-image-thumbnails">${state.imageResults.map((url,i)=>`<button type="button" data-ws-action="image-result" data-index="${i}" aria-label="查看结果 ${i+1}"><img src="${esc(url)}" alt="结果 ${i+1}"></button>`).join('')}</div><div class="ws-image-task-actions">${button('保存到我的图片素材','image-save','save')}${button('下载当前','image-download','download')}${button('下载本次全部','image-download-all','download',false,state.imageResults.length>1?'':'disabled')}</div>`:''}`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
@@ -214,6 +226,8 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   function downloadText(filename,text,type='text/plain;charset=utf-8'){
     const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
+  const deepseekModels={'deepseek-flash':'1M 上下文 · 高峰 ¥2 输入 / ¥8 输出（每百万 Token，输入未命中缓存）· 日常润色，支持图片',
+    'deepseek-v4-pro':'1M 上下文 · 高峰 ¥9 输入 / ¥27 输出（每百万 Token，输入未命中缓存）· 复杂剧本，纯文本'};
   function modelDialog(kind){
     let group, choice;
     const dialog=modal(kind==='image'?'选择默认图片模型':'选择文本模型',`<div class="ws-model-dialog"><p role="status">正在读取模型列表…</p></div>`);
@@ -223,7 +237,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       const providers=state.providers.filter(p=>p.kind===kind);
       const provider=providers.find(p=>p.id===group);
       const models=group==='comfyui'?state.workflows.map(w=>({id:w.id,label:w.name||w.id})):provider?.models.map(m=>({id:m,label:m}))||[];
-      container.innerHTML=`<p class="ws-helper">选择本机工作流，或配置外部API分组。模型列表由对应服务提供。</p><div class="ws-model-layout"><nav class="ws-model-groups">${kind==='image'?`<button type="button" data-group="comfyui" class="${group==='comfyui'?'selected':''}">${icon('layers')}本机ComfyUI <small>${state.workflows.length}个工作流</small></button>`:''}${providers.map(p=>`<button type="button" data-group="${p.id}" class="${group===p.id?'selected':''}">${icon('cloud')}${esc(p.name)}<small>${p.models.length}个模型 · ${p.configured?'已存密钥':'未存密钥'}</small></button>`).join('')}<button type="button" data-add-provider>${icon('plus')}添加API分组</button></nav><div class="ws-model-options"><div class="ws-model-search"><input placeholder="搜索模型名称…" aria-label="搜索模型">${provider&&!provider.shared?'<button type="button" data-refresh-models>拉取模型</button>':''}</div><div class="ws-model-list">${models.map(m=>`<button type="button" data-model="${esc(m.id)}" class="${m.id===choice?'selected':''}"><span>${icon(group==='comfyui'?'layers':'cloud')}</span><strong>${esc(m.label)}</strong><small>${group==='comfyui'?'本机工作流 · 占用5090':'外部API · 以供应商计费为准'}</small>${m.id===choice?icon('check'):''}</button>`).join('')||'<div class="ws-list-empty">这个分组没有模型。请添加模型ID或点击拉取模型。</div>'}</div>${provider&&!provider.shared?'<button type="button" class="ws-remove-provider" data-remove-provider>删除这个API分组</button>':''}</div></div><button type="button" class="ws-button ws-primary ws-model-confirm" data-confirm-model ${!choice?'disabled':''}>设为默认分组和模型</button>`;
+      container.innerHTML=`<p class="ws-helper">选择本机工作流，或配置外部API分组。模型列表由对应服务提供。</p><div class="ws-model-layout"><nav class="ws-model-groups">${kind==='image'?`<button type="button" data-group="comfyui" class="${group==='comfyui'?'selected':''}">${icon('layers')}本机ComfyUI <small>${state.workflows.length}个工作流</small></button>`:''}${providers.map(p=>`<button type="button" data-group="${p.id}" class="${group===p.id?'selected':''}">${icon('cloud')}${esc(p.name)}<small>${p.models.length}个模型 · ${p.configured?'已存密钥':'未存密钥'}</small></button>`).join('')}<button type="button" data-add-provider>${icon('plus')}添加API分组</button></nav><div class="ws-model-options"><div class="ws-model-search"><input placeholder="搜索模型名称…" aria-label="搜索模型">${provider&&!provider.shared?'<button type="button" data-refresh-models>拉取模型</button>':''}</div><div class="ws-model-list">${models.map(m=>`<button type="button" data-model="${esc(m.id)}" class="${m.id===choice?'selected':''}"><span>${icon(group==='comfyui'?'layers':'cloud')}</span><strong>${esc(m.label)}</strong><small>${group==='comfyui'?'本机工作流 · 占用5090':deepseekModels[m.id]||'外部 API · 以供应商计费为准'}</small>${m.id===choice?icon('check'):''}</button>`).join('')||'<div class="ws-list-empty">这个分组没有模型。请添加模型ID或点击拉取模型。</div>'}</div>${provider&&!provider.shared?'<button type="button" class="ws-remove-provider" data-remove-provider>删除这个API分组</button>':''}</div></div><button type="button" class="ws-button ws-primary ws-model-confirm" data-confirm-model ${!choice?'disabled':''}>设为默认分组和模型</button>`;
       container.querySelectorAll('[data-group]').forEach(button=>button.onclick=()=>{group=button.dataset.group;choice='';paint();});
       container.querySelectorAll('[data-model]').forEach(button=>button.onclick=()=>{choice=button.dataset.model;paint();});
       container.querySelector('.ws-model-search input').oninput=event=>container.querySelectorAll('[data-model]').forEach(button=>button.hidden=!button.textContent.toLowerCase().includes(event.target.value.toLowerCase()));
@@ -261,7 +275,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     while(images.length&&!images.at(-1))images.pop();
     if(workflow.reference_required&&!images.some(Boolean))throw Error('此工作流需要先上传参考图片');
     preference();
-    const body={workflow_id:workflow.id,prompt:state.imagePrompt,images,
+    const body={workflow_id:workflow.id,prompt:workflow.supports_prompt===false?'依参考图套用固定工作流':state.imagePrompt,images,
       ...(projectId()?{project_id:projectId()}:{}),
       ...(state.imageRatio?{aspect_ratio:ratios[state.imageRatio]||state.imageRatio}:{}),
       ...(state.imageQuality?{megapixels:Number(state.imageQuality)}:{}),
@@ -311,7 +325,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   }
   async function generateImage(){
     if(state.busy==='image'||state.uploadingRefs)return;
-    if(!state.imagePrompt.trim())throw Error('请先填写画面描述');
+    if(!state.imagePrompt.trim()&&(state.imageMode==='api'||state.workflow?.supports_prompt!==false))throw Error('请先填写画面描述');
     if(state.imagePrompt.length>promptLimit())throw Error('提示词超过当前模型允许的字符数');
     state.busy='image';state.imageStatus='正在提交生成任务…';refresh();
     try{
@@ -402,6 +416,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       case 'image-models':modelDialog('image');break;
       case 'image-pick':await pickImageReference(Number(element.dataset.slot));break;
       case 'image-remove':state.imageRefs[Number(element.dataset.slot)]=null;refresh();break;
+      case 'image-switch-size':state.workflow=state.workflows.find(w=>w.id===element.dataset.id);fitOptions();refresh();break;
       case 'image-local':state.imageMode='local';fitOptions();refresh();break;
       case 'image-api':state.imageMode='api';fitOptions();refresh();break;
       case 'image-tasks':taskBoard.open();break;

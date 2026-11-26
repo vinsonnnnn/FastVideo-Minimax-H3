@@ -1,3 +1,4 @@
+import {requestId} from '/studio-request-id.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=value=>'¥'+(value/100).toFixed(2);
 const channelName=value=>({alipay:'支付宝',wechatpay:'微信支付',manual:'人工核实收款'}[value]||value);
@@ -11,7 +12,7 @@ export function createCheckout({toast,modal,onUpdate}) {
   }
   function choose(packageInfo,channels) {
     const enabled=channels.find(channel=>channel.enabled)?.id||'manual';
-    const requestKey=crypto.randomUUID();
+    const requestKey=requestId();
     const dialog=modal('选择支付方式',`<div class="co-package"><span>${Number(packageInfo.credits).toLocaleString('zh-CN')}积分</span><strong>${money(packageInfo.price_cents)}</strong></div><p class="st-dialog-note">请选择付款方式。扫码订单在支付平台确认后自动增加积分。</p><div class="co-channels">${channels.map(channel=>`<label class="co-channel ${channel.enabled?'':'co-disabled'}"><input type="radio" name="channel" value="${esc(channel.id)}" ${channel.enabled?'':'disabled'} ${enabled===channel.id?'checked':''}><span><strong>${esc(channel.name)}</strong><small>${channel.enabled?'扫码付款 · 确认后自动到账':esc(channel.message)}</small></span><em>${channel.enabled?'扫码支付':'待配置'}</em></label>`).join('')}<label class="co-channel"><input type="radio" name="channel" value="manual" ${enabled==='manual'?'checked':''}><span><strong>人工核实收款</strong><small>联系管理员安排付款 · 核实到账后入账</small></span></label></div>${channels.some(channel=>!channel.enabled)?'<p class="co-note">待配置渠道暂不可付款，需要平台管理员完成商户接入。</p>':''}<footer><button type="submit" class="ws-button ws-primary">创建订单</button></footer>`,async form=>{
       const order=await request('/accounts/orders',{package_id:packageInfo.id,channel:form.elements.channel.value,idempotency_key:requestKey});
       await onUpdate(order);

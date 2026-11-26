@@ -109,7 +109,8 @@ class Runs:
                     if not missing:self.save(identifier,state,'storyboard','done' if body.stop_after=='assets' else 'waiting');return
                     if len(missing)>20:raise HTTPException(422,'一键制作最多20项资产，请在资产图模块分批生成')
                     if not state.get('asset_job_ids'):
-                        jobs=self.app.state.production_actions['asset_jobs'](user,AssetImageJobs(project_id=project['id'],asset_keys=missing,idempotency_key='run-assets-'+identifier))['items']
+                        default='' if any(plan['id'].startswith('API-T4') for plan in self.runtime.catalog) else 'API-B18-Qwenimage2.1'
+                        jobs=self.app.state.production_actions['asset_jobs'](user,AssetImageJobs(project_id=project['id'],asset_keys=missing,workflow_id=default,idempotency_key='run-assets-'+identifier))['items']
                         state['asset_job_ids']=[j['id'] for j in jobs]
                     rows=[self.accounts.rows('SELECT status,error FROM jobs WHERE id=? AND user_id=?',(job,user['id']))[0] for job in state['asset_job_ids']]
                     if any(r['status'] in ('failed','cancelled','review') for r in rows):raise HTTPException(409,'资产任务失败或需核对，请在资产图/任务模块处理后继续')

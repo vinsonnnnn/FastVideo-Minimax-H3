@@ -1,3 +1,4 @@
+import {requestId} from '/studio-request-id.js';
 /* Script-linked image assets and the installed multi-shot canvas share one owner. */
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function createStudioAssets({toast,refresh,openView,openCanvas}) {
@@ -42,7 +43,7 @@ export function createStudioAssets({toast,refresh,openView,openCanvas}) {
     if(button.dataset.ca==='select-all'){const nodes=(project()?.nodes||[]).filter(n=>n.type==='api');state.selected=state.selected.size===nodes.length?new Set():new Set(nodes.map(n=>n.id));refresh();}
     if(button.dataset.ca==='generate'){
       if(state.busy)return;if(!state.selected.size||state.selected.size>20)throw Error('请选择1–20个镜头');
-      state.busy=true;button.disabled=true;state.retryKey ||= crypto.randomUUID();
+      state.busy=true;button.disabled=true;state.retryKey ||= requestId();
       try{const result=await request('/studio-api/canvas/image-jobs',post({project_id:state.projectId,workflow_id:state.workflow,scene_ids:[...state.selected],idempotency_key:state.retryKey}));state.retryKey=null;state.selected.clear();toast(`已提交 ${result.items.length} 个资产图任务，完成后自动关联镜头`);await load();}finally{state.busy=false;refresh();}
     }
   }catch(error){toast(error.message);}});

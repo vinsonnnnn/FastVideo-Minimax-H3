@@ -1,6 +1,7 @@
 """Versioned writing skill and owner-scoped assets → storyboard → video handoff."""
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Literal
 import re
@@ -79,7 +80,7 @@ class AssetImageJobs(BaseModel):
     idempotency_key:str=Field(min_length=8,max_length=100)
     aspect_ratio:str=Field(default='1:1 (Square)',max_length=80)
     megapixels:float=Field(default=1,ge=.15,le=2)
-    view: Literal['turnaround', 'side', 'back'] | None = None
+    view: Literal['turnaround', 'front', 'side', 'back', 'closeup'] | None = None
 
 
 class StoryboardPlan(ModelChoice):
@@ -397,6 +398,22 @@ def install(app,accounts,runtime,user):
     @app.put('/production/projects/{project_id}/shots')
     def save_shots(project_id:str,body:ShotSave,request:Request):
         return {'project':story.save_shots(user(request)['id'],project_id,body.shots)}
+
+    @app.get('/production/projects/{project_id}/storyboard-readiness')
+    def storyboard_readiness(project_id: str, request: Request):
+        owner=user(request)['id']
+        project=story.canvas.project(owner,project_id)
+        categories={'character':'人物','location':'场景','prop':'道具'}
+        assets=project.get('production_assets',[])
+        available={row['id'] for row in story.accounts.rows('SELECT id FROM canvas_assets WHERE user_id=?',(owner,))}
+        missing=[]
+        for kind,label in categories.items():
+            group=[asset for asset in assets if asset['kind']==kind]
+            if not any(available.intersection(asset.get('image_ids',[])) for asset in group):
+                missing.append({'kind':kind,'key':group[0]['key'] if group else None,
+                                'label':label+'「'+group[0]['name']+'」暂无设定图' if group else '还没有'+label+'设定'})
+        logging.getLogger(__name__).info('storyboard readiness project=%s missing=%s',project_id,[item['kind'] for item in missing])
+        return {'ready':not missing,'missing':missing,'has_script':bool(project.get('script_id'))}
 
     @app.post('/production/projects/{project_id}/sync-storyboard-assets')
     def sync_storyboard_assets(project_id: str, request: Request):

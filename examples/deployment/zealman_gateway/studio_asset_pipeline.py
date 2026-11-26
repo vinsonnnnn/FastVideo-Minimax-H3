@@ -56,8 +56,102 @@ def image_capacity(plan):
 
 
 def accepts_prompt(plan):
-    return any(on and key.rsplit(':', 1)[1] in ('prompt', 'text', 'positive')
-               for key, on in plan['workflow_template']['_api_config'].get('enabledParams', {}).items())
+    config=plan['workflow_template']['_api_config']
+    return any(on and (key.rsplit(':',1)[1] in ('prompt','text','positive') or config.get('apiNames',{}).get(key)=='prompt')
+               for key,on in config.get('enabledParams',{}).items())
+
+
+def image_size_fields(plan):
+    template = plan['workflow_template']
+    enabled = template['_api_config']['enabledParams']
+    for node_id, node in template.items():
+        if node_id == '_api_config':
+            continue
+        for width, height in (('width','height'), ('自定义宽','自定义高')):
+            fields = (f'{node_id}:{width}', f'{node_id}:{height}')
+            if all(enabled.get(field) for field in fields):
+                return fields
+    if plan['id'].startswith('API-A01-'):
+        config = template.get('118', {})
+        nodes = (template.get('515', {}), template.get('516', {}))
+        inputs = config.get('inputs', {})
+        if (config.get('class_type') == 'CR SDXL Aspect Ratio' and inputs.get('aspect_ratio') == 'custom'
+                and inputs.get('width') == ['515',0] and inputs.get('height') == ['516',0]
+                and all(n.get('class_type') == 'INTConstant' and type(n['inputs'].get('value')) is int for n in nodes)):
+            return ('515:value','516:value')
+    return ()
+
+
+def image_options(plan):
+    from studio_ratios import IMAGE_RATIOS, ORIGINAL_RATIOS, VIDEO_RATIOS
+    enabled = plan['workflow_template']['_api_config']['enabledParams']
+    fields = {key.split(':',1)[1] for key,on in enabled.items() if on}
+    selector = any(plan['workflow_template'][key.split(':',1)[0]].get('class_type') == 'ResolutionSelector'
+                   for key,on in enabled.items() if on and key.endswith(':aspect_ratio'))
+    dimensions = image_size_fields(plan)
+    return {
+        'aspect_ratios':list(IMAGE_RATIOS if dimensions else VIDEO_RATIOS if selector else ORIGINAL_RATIOS if 'aspect_ratio' in fields else ()),
+        'qualities':[.4,1,2] if dimensions or 'megapixels' in fields else [],
+    }
+
+
+# 2026-11-15 isolated RTX 5090 measurements published in the workflow benchmark.
+BENCHMARK_SECONDS = {'API-A01':126,'API-B18':48,'API-C16':81,'API-C19':121,'API-D14':97,'API-D18':128,
+                     'API-T4':92,'API-T10':70,'API-T15':45,'API-U00-闹闹版':174,'API-U03-minimax_h3_light':97,
+                     'API-U06-9图版':93,'API-U08':119,'API-U32':96,'API-M20':28,'API-Z10':30}
+
+WORKFLOW_GROUPS = (
+    ('角色设定', ('API-T4','API-C19','API-B13','API-C18')),
+    ('场景与道具', ('API-C16','API-B18','API-A01')),
+    ('分镜图', ('API-T10','API-D14','API-D18')),
+    ('补帧与放大', ('API-M','API-D20')),
+    ('风格转绘', ('API-A08','API-B20','API-T15')),
+)
+
+
+def workflow_group(plan):
+    if plan.get('postprocess'):
+        return '补帧与放大'
+    if plan.get('duration_key'):
+        return '视频生成'
+    return next((label for label,prefixes in WORKFLOW_GROUPS if plan['id'].startswith(prefixes)), '其他图像工作流')
+
+
+def workflow_details(runtime):
+    from statistics import median
+    from studio_accounts import video_qualities
+    from studio_ratios import VIDEO_RATIOS
+    config = runtime.operations.config() if hasattr(runtime,'operations') else {}
+    enabled = config.get('enabled_workflows')
+    snapshot = runtime.fleet.snapshot()
+    descriptions = config.get('workflow_labels', {})
+    details = []
+    for plan in runtime.catalog:
+        if enabled is not None and plan['id'] not in enabled:
+            continue
+        has_prompt = accepts_prompt(plan)
+        if not (has_prompt or plan.get('postprocess') or plan.get('reference_required') and image_capacity(plan) and not plan.get('duration_key')):
+            continue
+        video = bool(plan.get('duration_key'))
+        recent = runtime.accounts.rows(
+            "SELECT updated_at-submitted_at AS seconds FROM jobs WHERE workflow=? AND status='done' AND submitted_at IS NOT NULL AND updated_at>submitted_at ORDER BY updated_at DESC LIMIT 20",
+            (plan['id'],))
+        nodes = [node for node in snapshot['nodes'] if node['enabled'] and not node['draining']
+                 and node['health'].get('healthy') and plan['id'] in node['health'].get('available_workflows', [])]
+        status = '空闲' if any(n['free_slots'] for n in nodes) else '繁忙' if nodes else '暂不可派发'
+        extra = descriptions.get(plan['id'], {})
+        benchmark=next((seconds for prefix,seconds in BENCHMARK_SECONDS.items() if plan['id'].startswith(prefix)),None)
+        details.append({'id':plan['id'], 'title':extra.get('title') or plan['id'].removeprefix('API-'),
+                        'group':extra.get('group') or workflow_group(plan), 'status':status,
+                        'execution':'ComfyUI · GPU 节点', 'billing':'2 积分/秒' if video else '占用 GPU，暂无视频积分扣费',
+                        'estimated_seconds':round(median(row['seconds'] for row in recent)) if len(recent)>=3 else benchmark,
+                        'reference_required':plan.get('reference_required',False), 'reference_slots':image_capacity(plan),
+                        'description':extra.get('description',''), 'category':plan['category'], 'supports_prompt':has_prompt,
+                        'postprocess':bool(plan.get('postprocess')),
+                        'credits_per_second':2 if video else 0,
+                        **({'aspect_ratios':list(VIDEO_RATIOS), 'video_qualities':video_qualities(plan)}
+                           if video else image_options(plan))})
+    return details
 
 
 class ImageProject(BaseModel):
@@ -147,13 +241,14 @@ class AssetPipeline:
         from studio_accounts import Generation
         from studio_director import style_for
         project = self.canvas.project(account['id'], body.project_id)
-        workflow_id = body.workflow_id
-        if body.view:
-            preferred = ('API-C19','API-T4') if body.view=='turnaround' else ('API-D18',)
-            workflow_id = next((p['id'] for prefix in preferred for p in self.runtime.catalog if p['id'].startswith(prefix) and accepts_prompt(p)), '')
-        plan = next((p for p in self.runtime.catalog if p['id'] == workflow_id and not p.get('duration_key') and accepts_prompt(p)), None)
-        if not plan:
-            raise HTTPException(422, '对应的人物视图工作流尚未接入' if body.view else '请选择已接入的图片工作流')
+        offered = self.runtime.operations.config().get('enabled_workflows')
+        plans = {p['id']:p for p in self.runtime.catalog if not p.get('duration_key') and not p.get('postprocess') and (accepts_prompt(p) or p.get('reference_required') and image_capacity(p))
+                 and (offered is None or p['id'] in offered)}
+
+        def choose(prefixes, asked=''):
+            return next((plan for prefix in prefixes for plan in plans.values()
+                         if plan['id'].startswith(prefix) and (not asked or plan['id']==asked)), None)
+
         requested = list(dict.fromkeys(body.asset_keys)); assets = {a['key']: a for a in project.get('production_assets', [])}
         if set(requested) - assets.keys():
             raise HTTPException(404, '资产不属于该项目')
@@ -161,30 +256,52 @@ class AssetPipeline:
         for key in requested:
             item = assets[key]
             ids = item.get('reference_ids', [])
+            view_mode = body.view or ('turnaround' if item['kind']=='character' and not body.workflow_id else None)
+            if view_mode=='turnaround':
+                preferred=('API-T4','API-C19')
+                plan=choose(preferred,body.workflow_id) or choose(preferred)
+            elif view_mode:
+                plan=choose(('API-D18',))
+            elif body.workflow_id:
+                plan=plans.get(body.workflow_id)
+            elif ids:
+                plan=choose(('API-D18','API-B20'))
+            else:
+                plan=choose(('API-C16','API-B18','API-A01'))
+            if not plan:
+                raise HTTPException(422, '对应的人物视图工作流尚未接入' if view_mode else '请选择已接入的图片工作流')
+            workflow_id=plan['id']
             prompt = image_prompt(item, style_for(project))
             aspect_ratio = body.aspect_ratio
-            if body.view:
+            if view_mode:
                 if item['kind']!='character':
                     raise HTTPException(422, '人物视图只能用于角色设定')
-                if body.view=='turnaround':
-                    ids=[]
+                if view_mode=='turnaround':
                     aspect_ratio='3:2 (Photo)'
-                    prompt += '\nCreate one three-panel full-body character turnaround: front, exact side profile, and back, left to right. Identical character, wardrobe, scale, camera height, and plain lighting in all panels.'
+                    if workflow_id.startswith('API-T4'):
+                        aspect_ratio='16:9 (Widescreen)'
+                        prompt += '\nCharacter reference sheet in four equal horizontal columns, left to right: head close-up, front full body, side full body, back full body. Identical character, wardrobe and lighting. Keep each view inside its column.'
+                    else:
+                        prompt += '\nCreate one three-panel full-body character turnaround: front, exact side profile, and back, left to right. Identical character, wardrobe, scale, camera height, and plain lighting in all panels.'
+                    if not image_capacity(plan):
+                        ids=[]
                 else:
                     ids=[item.get('view_images',{}).get('turnaround') or item['image_ids'][0]] if item.get('image_ids') else []
                     if not ids:
                         raise HTTPException(422,'请先生成三视图或为角色绑定一张基准图')
-                    view='side profile' if body.view=='side' else 'back'
-                    prompt += f'\nMatch the provided character and outfit. Render a single full-body {view} view, same scale and lighting.'
+                    view={'front':'front','side':'side profile','back':'back','closeup':'face close-up'}[view_mode]
+                    prompt += f'\nMatch the provided character and outfit. Render only the {view} view, with consistent lighting and anatomy.'
 
             if len(ids) > image_capacity(plan):
                 raise HTTPException(422, '所选工作流不支持这些参考图，请选择支持图片参考的工作流或减少参考图')
             if plan.get('reference_required') and not ids:
                 raise HTTPException(422, '此图片工作流需要参考图')
             images = [self.canvas.public_asset(self.canvas.asset(account['id'], value))['url'] for value in ids]
+            options=image_options(plan)
             model = Generation(workflow_id=workflow_id, prompt=prompt, images=images,
-                aspect_ratio=aspect_ratio, megapixels=body.megapixels,
-                project_id=project['id'], script_id=project.get('script_id'), asset_key=key, asset_view=body.view,
+                aspect_ratio=aspect_ratio if options['aspect_ratios'] else None,
+                megapixels=body.megapixels if options['qualities'] else None,
+                project_id=project['id'], script_id=project.get('script_id'), asset_key=key, asset_view=view_mode,
                 idempotency_key='asset:' + hashlib.sha256((body.idempotency_key + ':' + key).encode()).hexdigest())
             payload, seconds = self.runtime.prepare(model, account); prepared.append((model, payload, seconds))
         active=self.accounts.rows("SELECT count(*) AS count FROM jobs WHERE user_id=? AND status IN ('queued','preparing','submitting','running','review')",(account['id'],))[0]['count']
@@ -203,17 +320,12 @@ def install(app, accounts, runtime, user):
     @app.get('/production/image-workflows')
     def workflows(request: Request):
         user(request)
-        from studio_accounts import IMAGE_RATIOS, ORIGINAL_RATIOS, REFERENCE_STRENGTH_FIELDS
-        items=[]
-        for plan in runtime.catalog:
-            if plan.get('duration_key') or not accepts_prompt(plan):
-                continue
-            fields={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
-            has_dimensions={'width','height'}<=fields or {'自定义宽','自定义高'}<=fields
-            items.append({'id':plan['id'],'reference_required':plan.get('reference_required',False),'reference_slots':image_capacity(plan),
-                          'aspect_ratios':list(IMAGE_RATIOS if has_dimensions else ORIGINAL_RATIOS if 'aspect_ratio' in fields else {}),
-                          'qualities':[.4,1,2] if has_dimensions or 'megapixels' in fields else [],
-                          'reference_strength':bool(fields & REFERENCE_STRENGTH_FIELDS)})
+        from studio_accounts import REFERENCE_STRENGTH_FIELDS
+        plans = {plan['id']:plan for plan in runtime.catalog}
+        items = [w for w in workflow_details(runtime) if not w['credits_per_second'] and not w['postprocess']]
+        for item in items:
+            fields = {key.split(':',1)[1] for key,on in plans[item['id']]['workflow_template']['_api_config']['enabledParams'].items() if on}
+            item['reference_strength'] = bool(fields & REFERENCE_STRENGTH_FIELDS)
         return {'items':items}
     @app.put('/production/projects/{project_id}/assets/{asset_key}/primary')
     def primary(project_id: str, asset_key: str, body: PrimaryImage, request: Request):

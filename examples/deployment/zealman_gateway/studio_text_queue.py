@@ -21,7 +21,8 @@ class Request:
 
 
 class TextQueue:
-    def __init__(self, *, sleep=time.sleep):
+    def __init__(self, *, sleep=time.sleep, label='提示词'):
+        self.label = label
         self.lock = threading.Lock()
         self.waiting = defaultdict(deque)
         self.requests = {}
@@ -46,7 +47,7 @@ class TextQueue:
                              if not item.done.is_set() or item.created > cutoff}
             pending = self.waiting[owner]
             if len(pending) >= 12:
-                raise HTTPException(429, '此账号已有 12 条提示词请求，请等队列腾出位置')
+                raise HTTPException(429, f'此账号已有 12 条{self.label}请求，请等队列腾出位置')
             job = Request(owner)
             self.requests[job.id] = job
             pending.append((job, run))
@@ -75,7 +76,7 @@ class TextQueue:
             except HTTPException as error:
                 job.error = error
             except Exception:
-                job.error = HTTPException(502, '本次提示词优化失败，请稍后重试')
+                job.error = HTTPException(502, f'本次{self.label}请求失败，请稍后重试')
             finally:
                 with self.lock:
                     job.status = 'failed' if job.error else 'done'
@@ -92,7 +93,7 @@ class TextQueue:
         with self.lock:
             job = self.requests.get(identifier)
             if not job or job.owner != owner:
-                raise HTTPException(404, '提示词任务不存在或已过期')
+                raise HTTPException(404, f'{self.label}任务不存在或已过期')
             position = next((index for index, (item, _) in enumerate(self.waiting.get(owner, ())) if item is job), 0)
             return {'id': identifier, 'status': job.status, 'position': position,
                     'estimated_wait_seconds': position * 20, 'result': job.result,

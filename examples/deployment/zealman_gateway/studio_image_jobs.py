@@ -50,7 +50,7 @@ def install(app,accounts,runtime,user):
     def list_items(request: Request):
         actor=user(request)
         records=accounts.rows("""SELECT * FROM jobs WHERE user_id=? AND hidden_at IS NULL AND
-           (seconds=0 OR status IN ('preparing','submitting','running','review'))
+           ((seconds=0 AND json_extract(context_json,'$.video_media_id') IS NULL) OR status IN ('preparing','submitting','running','review'))
            ORDER BY CASE WHEN status IN ('preparing','submitting','running','review','queued') THEN 0 ELSE 1 END,
            created_at DESC LIMIT 100""",(actor['id'],))
         items=[describe(j,actor['username']) for j in records]
@@ -61,7 +61,7 @@ def install(app,accounts,runtime,user):
     def hide(identifier: str, request: Request):
         owner=user(request)['id']
         with accounts.transaction() as db:
-            result=db.execute("UPDATE jobs SET hidden_at=? WHERE id=? AND user_id=? AND seconds=0 AND status IN ('done','failed','cancelled')",
+            result=db.execute("UPDATE jobs SET hidden_at=? WHERE id=? AND user_id=? AND seconds=0 AND json_extract(context_json,'$.video_media_id') IS NULL AND status IN ('done','failed','cancelled')",
                               (time.time(),identifier,owner))
             if not result.rowcount:
                 raise HTTPException(409,'只可移除本账号已结束的生图记录')
@@ -72,7 +72,7 @@ def install(app,accounts,runtime,user):
         owner=user(request)['id']
         threshold=time.time()-86400*body.older_than_days if body.older_than_days else 0
         with accounts.transaction() as db:
-            result=db.execute("""UPDATE jobs SET hidden_at=? WHERE user_id=? AND seconds=0 AND hidden_at IS NULL
+            result=db.execute("""UPDATE jobs SET hidden_at=? WHERE user_id=? AND seconds=0 AND json_extract(context_json,'$.video_media_id') IS NULL AND hidden_at IS NULL
                 AND status IN ('done','failed','cancelled') AND ((? AND status='failed') OR updated_at<?)""",
                               (time.time(),owner,body.failed,threshold))
         return {'removed':result.rowcount}

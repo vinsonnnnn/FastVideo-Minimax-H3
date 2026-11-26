@@ -173,7 +173,7 @@ class Accounts:
 
     def create_job(self, user, body, payload, seconds):
         fingerprint=dict(body)
-        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view'):
+        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
         content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
@@ -198,7 +198,7 @@ class Accounts:
             db.execute('INSERT INTO jobs(id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,created_at,updated_at) '
                        "VALUES(?,?,?,?,?,?,?,?, 'queued',?,?)", (job_id, user['id'], body['idempotency_key'], body_hash,
                         body['workflow_id'], seconds, cost, json.dumps(payload, ensure_ascii=False), stamp, stamp))
-            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id','asset_view') if body.get(key)}
+            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id','asset_view','video_media_id') if body.get(key)}
             db.execute('UPDATE jobs SET input_json=? WHERE id=?',(content,job_id))
             if context:
                 db.execute('UPDATE jobs SET context_json=? WHERE id=?',(json.dumps(context),job_id))
@@ -316,19 +316,20 @@ REFERENCE_STRENGTH_FIELDS = {'denoise','reference_strength','ref_strength'}
 
 def video_qualities(plan):
     fields = {key.rsplit(':', 1)[1] for key, enabled in plan['workflow_template']['_api_config']['enabledParams'].items() if enabled}
-    if {'aspect_ratio', 'megapixels'} <= fields or plan['id'].startswith('API-U03'):
+    if {'aspect_ratio', 'megapixels'} <= fields or {'自定义宽','自定义高'}<=fields or plan['id'].startswith('API-U03'):
         return VIDEO_QUALITIES
     return ()
 
 
 class Generation(Input):
     asset_key: str | None = Field(default=None,max_length=64)
-    asset_view: str | None = Field(default=None,pattern=r'^(turnaround|side|back)$')
+    asset_view: str | None = Field(default=None,pattern=r'^(turnaround|front|side|back|closeup)$')
     workflow_id: str = Field(min_length=1, max_length=200)
     prompt: str = Field(min_length=1, max_length=20000)
     seconds: StrictInt = Field(default=5, ge=1, le=15)
     image: str | None = None
     images: list[str] = Field(default_factory=list, max_length=9)
+    video_media_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
     script_id: str | None = None
     project_id: str | None = None
     scene_id: str | None = None
@@ -359,18 +360,29 @@ class Runtime:
         plan = next((item for item in self.catalog if item['id'] == body.workflow_id), None)
         if not plan:
             raise HTTPException(422, '该工作流尚未开放积分生成，请选择已接入的工作流')
+        if plan.get('postprocess'):
+            if not body.video_media_id or body.images or body.image or body.aspect_ratio or body.megapixels:
+                raise HTTPException(422,'请选择本站已生成的 MP4 作为视频后期素材')
+            if not self.accounts.rows("SELECT 1 FROM media WHERE id=? AND user_id=? AND kind='output' AND lower(path) LIKE '%.mp4'",
+                                      (body.video_media_id,user['id'])):
+                raise HTTPException(404,'视频素材不存在或不属于当前账号')
+        elif body.video_media_id:
+            raise HTTPException(422,'所选工作流不接收视频素材')
         if plan.get('duration_key') and body.megapixels is not None and body.megapixels not in video_qualities(plan):
             raise HTTPException(422, '该视频工作流未开放所选分辨率')
         field_names={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
+        from studio_asset_pipeline import image_options, image_size_fields
+        dimensions = () if plan.get('duration_key') else image_size_fields(plan)
+        options = None if plan.get('duration_key') else image_options(plan)
         if body.aspect_ratio:
-            supported = VIDEO_RATIOS if plan.get('duration_key') else ORIGINAL_RATIOS
-            if plan.get('duration_key') and body.aspect_ratio in IMAGE_RATIOS:
+            if body.aspect_ratio in IMAGE_RATIOS:
                 full_ratio = next(key for key in VIDEO_RATIOS if key.split()[0] == body.aspect_ratio.split()[0])
                 body = body.model_copy(update={'aspect_ratio': full_ratio})
-            if not plan.get('duration_key') and ({'width','height'}<=field_names or {'自定义宽','自定义高'}<=field_names):
-                supported = IMAGE_RATIOS
+            supported = VIDEO_RATIOS if options is None else options['aspect_ratios']
             if body.aspect_ratio not in supported:
-                raise HTTPException(422,'当前工作流不支持该画幅')
+                raise HTTPException(422,'当前工作流不支持该画幅，请更换工作流')
+        if options and body.megapixels is not None and not options['qualities'] and body.aspect_ratio:
+            raise HTTPException(422,'当前工作流不支持指定基础像素')
         if body.reference_strength is not None and (plan.get('duration_key') or not field_names & REFERENCE_STRENGTH_FIELDS):
             raise HTTPException(422,'当前工作流没有可调参考强度')
         dependency=None
@@ -386,11 +398,12 @@ class Runtime:
             resolved_images=[self.reference_value(user['id'], value) for value in requested_images]
         else:
             resolved_images=requested_images
-        if plan.get('reference_required') and not any(resolved_images) and not dependency:
+        if plan.get('reference_required') and not plan.get('postprocess') and not any(resolved_images) and not dependency:
             raise HTTPException(422, '此工作流需要参考图，请先上传或选择U03文生视频')
         template = json.loads(json.dumps(plan['workflow_template']))
         config = template['_api_config']
         values = dict(plan['input_values'])
+        image_size = self.apply_image_dimensions(template,config,values,dimensions,body) if dimensions else {}
         refs = []
         from studio_asset_pipeline import image_bindings
         image_fields=image_bindings(plan)
@@ -401,7 +414,9 @@ class Runtime:
             node, field = key.rsplit(':', 1)
             alias = config.get('apiNames', {}).get(key, field)
             value = values.get(alias, config.get('formValues', {}).get(key))
-            if field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
+            if plan.get('postprocess') and alias=='ref_video_0':
+                value=body.video_media_id
+            elif field.startswith('ref_') or field in ('image', 'video', 'audio', 'image_path', 'video_path'):
                 match=re.fullmatch(r'ref_image_(\d+)',alias)
                 index=image_fields.get(key,int(match[1]) if match else 0)
                 value=resolved_images[index] if 'image' in field and index<len(resolved_images) else ''
@@ -409,22 +424,19 @@ class Runtime:
                 if value and not self.fleet.configured and not self.accounts.rows("SELECT 1 FROM media WHERE user_id=? AND path=? AND kind='input'", (user['id'], value)):
                     raise HTTPException(403, '参考素材不属于当前账号，请重新上传')
                 optional_image='image' in field and 'enabled' in template[node]['inputs']
-                if not value and not field.startswith('ref_') and not optional_image:
+                if not value and not (field.startswith('ref_') or alias.startswith('ref_') or optional_image):
                     raise HTTPException(422, '此工作流需要参考图，请先上传')
             elif field=='enabled' and isinstance(template[node]['inputs'].get('enabled'),bool) and node+':image' in image_fields:
                 index=image_fields[node+':image'];value=bool(index<len(resolved_images) and resolved_images[index])
-            elif field in ('prompt', 'text', 'positive') and not prompt_set:
+            elif (field in ('prompt','text','positive') or alias=='prompt') and not prompt_set:
                 value, prompt_set = body.prompt, True
             if not plan.get('duration_key') and (field=='seed' or alias.endswith(':seed')) and type(value) is int:
                 value = secrets.randbelow(2**31)
             if field=='aspect_ratio' and body.aspect_ratio in VIDEO_RATIOS:value=body.aspect_ratio
             if field in REFERENCE_STRENGTH_FIELDS and body.reference_strength is not None:value=body.reference_strength
-            if field=='megapixels' and body.megapixels is not None:value=body.megapixels
-            if not plan.get('duration_key') and body.aspect_ratio and field in ('width','height','自定义宽','自定义高'):
-                import math
-                ratio=IMAGE_RATIOS[body.aspect_ratio]
-                pixels=1024*1024*(body.megapixels or 1)
-                value=round(math.sqrt(pixels*ratio if field in ('width','自定义宽') else pixels/ratio)/32)*32
+            if alias=='megapixels' and body.megapixels is not None:value=body.megapixels
+            if key in image_size:
+                value=image_size[key]
             if plan.get('duration_key') and alias in ('param_4','param_5') and (body.aspect_ratio or body.megapixels):
                 ratio = body.aspect_ratio or '16:9 (Widescreen)'
                 width, height = video_dimensions(ratio, body.megapixels or 0.4)
@@ -434,8 +446,8 @@ class Runtime:
             values[alias] = value
             template[node]['inputs'][field] = value
             config.setdefault('formValues', {})[key] = value
-        if not prompt_set:
-            raise HTTPException(422, '此工作流的提示词字段尚未接入')
+        if not prompt_set and not (plan.get('postprocess') or not plan.get('duration_key') and plan.get('reference_required') and any(resolved_images)):
+            raise HTTPException(422, '此工作流需要可编辑提示词或已上传的参考素材')
         for key in plan.get('image_slots', []):
             if config.get('enabledParams',{}).get(key):
                 continue
@@ -458,6 +470,29 @@ class Runtime:
                 'input_values': values, 'source': 'api', 'client_id': 'lichtv-' + user['id']}
         if dependency:payload['_lichtv_dependency']=dependency
         return payload, seconds
+
+    @staticmethod
+    def apply_image_dimensions(template, config, values, keys, body):
+        if not (body.aspect_ratio or body.megapixels):
+            return {}
+        import math
+        source = []
+        for key in keys:
+            node, field = key.split(':',1)
+            source.append(template[node]['inputs'][field])
+        ratio = IMAGE_RATIOS[body.aspect_ratio] if body.aspect_ratio else float(source[0])/float(source[1])
+        area = 1024*1024*(body.megapixels or 1)
+        size = dict(zip(keys, (max(32, round(math.sqrt(area * scale)/32)*32) for scale in (ratio,1/ratio))))
+        for key, value in size.items():
+            node, field = key.split(':',1)
+            if not config['enabledParams'].get(key):
+                config['enabledParams'][key] = True
+                alias = 'lichtv_image_width' if key == keys[0] else 'lichtv_image_height'
+                config.setdefault('apiNames', {})[key] = alias
+                config.setdefault('formValues', {})[key] = value
+                template[node]['inputs'][field] = value
+                values[alias] = value
+        return size
 
     def publish(self, job, result):
         def temporary_preview(value):
@@ -501,6 +536,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
     app.state.accounts, app.state.account_runtime = accounts, runtime
     from studio_text_queue import TextQueue
     app.state.canvas_text_queue = TextQueue()
+    app.state.asset_image_queue = TextQueue(label='API 生图')
 
     def user(request):
         result = accounts.authenticate(request.cookies.get(COOKIE))
@@ -659,9 +695,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
     @app.get('/accounts/workflows')
     def workflows(request: Request):
         user(request)
-        return {'items': [{'id': item['id'], 'category': item['category'], 'credits_per_second': 2 if item.get('duration_key') else 0,
-                           'reference_required': item.get('reference_required', False),
-                           'video_qualities': video_qualities(item) if item.get('duration_key') else []} for item in runtime.catalog]}
+        from studio_asset_pipeline import workflow_details
+        return {'items':workflow_details(runtime)}
 
     @app.post('/accounts/jobs')
     def generate(body: Generation, request: Request):
@@ -807,7 +842,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
                     width, height = float(values['param_4']), float(values['param_5'])
                     ratio = width / height
                     options['aspect_ratio'] = min(VIDEO_RATIOS, key=lambda key: abs(VIDEO_RATIOS[key]-ratio))
-                    if plan['id'].startswith('API-U03'):
+                    if video_qualities(plan):
                         options['megapixels'] = min(VIDEO_QUALITIES, key=lambda quality: abs(width*height - 1024*1024*quality))
                 except (TypeError,ValueError,ZeroDivisionError):raise HTTPException(422,'画幅参数不正确') from None
             try:

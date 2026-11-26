@@ -4,6 +4,7 @@ import http.client
 import io
 import ipaddress
 import json
+import logging
 from pathlib import Path
 import re
 import secrets
@@ -22,6 +23,7 @@ CANVAS_KEYS = {'canvas', 'config', 'history', 'queue', 'queueHeld', 'active', 'm
 TEXT_WORKFLOW = 'API-U03-minimax_h3_light2v-文生视频加速版API-V2'
 REFERENCE_WORKFLOW = 'API-U00-闹闹版_s'
 MAX_IMAGE = 20 * 1024 * 1024
+LOG = logging.getLogger(__name__)
 
 
 def parts(text):
@@ -377,6 +379,8 @@ class Canvas:
             project=self.project(user_id,context['project_id'])
             if context.get('asset_key') and not any(item['key']==context['asset_key'] for item in project.get('production_assets',[])):
                 raise HTTPException(404,'资产不属于当前项目')
+            if context.get('asset_key') and not any(a['key']==context['asset_key'] for a in project.get('production_assets',[])):
+                raise HTTPException(404,'资产不属于当前项目')
             if context.get('scene_id') and not any(node.get('id')==context['scene_id'] or node.get('scene_id')==context['scene_id'] for node in project['nodes']):
                 raise HTTPException(404,'镜头不属于当前项目')
 
@@ -393,9 +397,26 @@ class Canvas:
                     if media:
                         asset=self.register(job['user_id'],value.get('raw',{}).get('filename') or '生成图片.png',media[0]['path'],'media:'+media_id)
                         self.link(job['user_id'],asset,context)
+                        if job['workflow'].startswith('API-T4') and context.get('asset_view')=='turnaround':
+                            self.link_turnaround_views(job['user_id'],asset,context)
                 for item in value.values():
                     if isinstance(item,(dict,list)):walk(item)
         walk(result)
+
+    def link_turnaround_views(self, owner, asset, context):
+        try:
+            with Image.open(io.BytesIO(self.bytes(asset))) as image:
+                width,height=image.size
+                if width<480 or width/height<1.3:
+                    return
+                for index,view in enumerate(('closeup','front','side','back')):
+                    output=io.BytesIO()
+                    box=(width*index//4,0,width*(index+1)//4,height)
+                    image.crop(box).save(output,format='PNG')
+                    cropped=self.upload(owner,'角色设定-'+view+'.png',output.getvalue())
+                    self.link(owner,self.asset(owner,cropped['asset_id']),{**context,'asset_view':view})
+        except (OSError,HTTPException,ValueError) as error:
+            LOG.warning('T4 view extraction failed for asset %s (%s)',asset['id'],type(error).__name__)
 
     def link(self, user_id, asset, context):
         if not context.get('project_id'):

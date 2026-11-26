@@ -441,14 +441,38 @@ def install(app,accounts,runtime,user):
             raise HTTPException(502,'模型没有返回可用风格')
         return {'style':style,'reason':str(result.get('reason') or '')[:300]}
 
+    def resolve_style(owner,body):
+        if body.style_id=='custom' and body.custom_prompt.strip():
+            return {'id':'custom','name':'自定义','prompt':body.custom_prompt.strip()}
+        return app.state.creative_library.style(owner,body.style_id)
+
+    @app.post('/production/projects/{project_id}/style/preview')
+    def preview_style(project_id: str, body: StyleInput, request: Request):
+        import secrets
+        from studio_accounts import Generation
+        from studio_asset_pipeline import workflow_details
+        account=user(request)
+        runtime.canvas.project(account['id'],project_id)
+        style=resolve_style(account['id'],body)
+        workflows=[w for w in workflow_details(runtime) if not w['credits_per_second'] and not w['reference_required'] and w['supports_prompt'] and not w['postprocess']]
+        workflow=next((w for w in workflows if w['id'].startswith('API-B18')),next(iter(workflows),None))
+        if not workflow:
+            raise HTTPException(422,'暂时没有可用的文生图工作流')
+        accounts.limit('style-preview:'+account['id'],6,60)
+        generation=Generation(workflow_id=workflow['id'],
+                              prompt='A room with an old wooden table, a ceramic cup and window light. One still image. '+style['prompt'],
+                              idempotency_key='style-preview-'+secrets.token_hex(16))
+        payload,seconds=runtime.prepare(generation,account)
+        job=accounts.create_job(account,generation.model_dump(),payload,seconds)
+        runtime.wake.set()
+        return job
+
     @app.put('/production/projects/{project_id}/style')
     def save_style(project_id:str,body:StyleInput,request:Request):
-        style=next((dict(s) for s in STYLES if s['id']==body.style_id),None)
-        if body.style_id.startswith('style_'):style=app.state.creative_library.style(user(request)['id'],body.style_id)
-        if body.style_id=='custom' and body.custom_prompt.strip():style={'id':'custom','name':'自定义','prompt':body.custom_prompt.strip()}
-        if not style:raise HTTPException(422,'请选择有效风格或填写自定义描述')
+        account=user(request)
+        style=resolve_style(account['id'],body)
         def edit(project):project['visual_style']=style
-        account=user(request);project=app.state.story.mutate(account['id'],project_id,edit)
+        project=app.state.story.mutate(account['id'],project_id,edit)
         if body.style_id!='custom':app.state.creative_library.recent_style(account['id'],body.style_id)
         return {'project':project}
     @app.put('/production/projects/{project_id}/shots/{node_id}/continuity')

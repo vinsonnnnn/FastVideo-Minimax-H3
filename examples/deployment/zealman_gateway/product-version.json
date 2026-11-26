@@ -1,7 +1,7 @@
 {
   "product": "LichTV",
-  "version": "1.5.5",
-  "released_at": "2026-11-25",
+  "version": "1.5.6",
+  "released_at": "2026-11-26",
   "status": "released",
   "notes": "docs/releases/lichtv/CHANGELOG.md"
 }

@@ -140,8 +140,8 @@ def _remote_json(provider, suffix, payload=None):
         if provider.get('id') in ('platform-deepseek', 'platform-kimi'):
             if error.code == 402:
                 raise HTTPException(502, f"{provider['name']} 账户可用余额不足（HTTP 402），请充值或切换模型") from None
-            if error.code == 404:
-                raise HTTPException(502, f"{provider['name']} 当前模型不可用（HTTP 404），请核对开放平台的模型权限") from None
+            if error.code in (403,404):
+                raise HTTPException(502, f"{provider['name']} 当前模型不可用（HTTP {error.code}），请核对开放平台的模型权限") from None
         raise HTTPException(502, f'模型服务返回HTTP {error.code}，请检查地址、模型与密钥') from None
     except (OSError, ValueError):
         raise HTTPException(502, '模型服务连接或响应格式异常') from None
@@ -533,6 +533,7 @@ class CanvasSkillPart(BaseModel):
 
 
 class CanvasSkillInput(BaseModel):
+    model: str | None = Field(default=None, max_length=150)
     provider_id: str | None = Field(default=None, max_length=80)
     instructions: str = Field(min_length=1, max_length=50000)
     parts: list[CanvasSkillPart] = Field(min_length=1, max_length=24)
@@ -552,7 +553,9 @@ def queue_canvas_prompt(body: CanvasSkillInput):
             raise HTTPException(422, '所选模型尚未配置，请在文本模型设置中添加密钥') from error
         if provider['kind'] != 'text':
             raise HTTPException(422, '请选择文本模型')
-        model = provider['models'][0]
+        model = body.model or provider['models'][0]
+        if model not in provider['models']:
+            raise HTTPException(422, '所选模型未在此分组配置')
     else:
         from studio_story import ModelChoice
         data = read_store()
@@ -580,6 +583,8 @@ def queue_canvas_prompt(body: CanvasSkillInput):
             content.append({'type': 'image_url', 'image_url': {'url': image}})
         else:
             raise HTTPException(422, '画布提示词内容格式不正确')
+    if image_bytes and model == 'deepseek-v4-pro':
+        raise HTTPException(422, 'DeepSeek V4 Pro 目前只接受文本。请切换 Flash 或移除参考图再优化')
     paragraphs = [part['text'] for part in content if part['type'] == 'text']
     if not paragraphs or sum(map(len, paragraphs)) > 64000:
         raise HTTPException(422, '画布提示词需要包含正文，文本最多 64000 字符')
@@ -597,7 +602,7 @@ def queue_canvas_prompt(body: CanvasSkillInput):
         usage = response.get('usage') or {}
         counts = {k: usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')
                   if type(usage.get(k)) is int and usage[k] >= 0}
-        rates = {'deepseek-flash': (2, 8), 'kimi-k3.1-pro': (13, 68)}
+        rates = {'deepseek-flash': (2, 8), 'deepseek-v4-pro': (9,27), 'kimi-k3.1-pro': (13, 68)}
         estimate = None
         if provider.get('id') in ('platform-deepseek','platform-kimi') and model in rates and 'prompt_tokens' in counts and 'completion_tokens' in counts:
             estimate = round(sum(counts[k]*rate for k,rate in zip(('prompt_tokens','completion_tokens'),rates[model]))/1_000_000, 6)
@@ -672,17 +677,15 @@ class ImageInput(BaseModel):
     count: int = Field(default=1, ge=1, le=4)
 
 
-@app.post('/image')
-def api_image(body: ImageInput):
-    from studio_accounts import CURRENT_USER
-    account = CURRENT_USER.get()
-    if account is None:
-        raise HTTPException(401, '请先登录')
-    canvas = app.state.canvas
-    canvas.validate_context(account['id'],body.model_dump())
-    provider = provider_by_id(body.provider_id)
-    if provider['kind'] != 'image' or body.model not in provider['models']:
+def image_provider(provider_id,model):
+    provider=provider_by_id(provider_id)
+    if provider['kind']!='image' or model not in provider['models']:
         raise HTTPException(400, '请选择已配置的图像模型')
+    return provider
+
+
+def generate_images(account, provider, body, context):
+    canvas=app.state.canvas
     response = remote_json(provider, '/images/generations', {'model':body.model,'prompt':body.prompt,'size':body.size,'n':body.count})
     results = []
     for item in response.get('data', [])[:body.count]:
@@ -696,11 +699,63 @@ def api_image(body: ImageInput):
         else:
             continue
         asset = canvas.upload(account['id'], 'API生成图片.png', content)
-        canvas.link(account['id'],canvas.asset(account['id'],asset['asset_id']),body.model_dump())
+        canvas.link(account['id'],canvas.asset(account['id'],asset['asset_id']),context)
         results.append(asset)
     if not results:
         raise HTTPException(502, '图像 API 未返回可保存的图片')
     return {**results[0], 'items':results}
+
+
+def image_account():
+    from studio_accounts import CURRENT_USER
+    account=CURRENT_USER.get()
+    if not account:
+        raise HTTPException(401, '请先登录')
+    return account
+
+
+@app.post('/image')
+def api_image(body: ImageInput):
+    account=image_account()
+    context=body.model_dump()
+    app.state.canvas.validate_context(account['id'],context)
+    return generate_images(account,image_provider(body.provider_id,body.model),body,context)
+
+
+class ExternalAssetImage(ImageInput):
+    project_id: str
+    asset_key: str = Field(min_length=1,max_length=64)
+    prompt: str = Field(default='',max_length=10000)
+
+
+@app.post('/production/external-asset-jobs')
+def external_asset_image(body: ExternalAssetImage):
+    from studio_asset_pipeline import image_prompt
+    from studio_director import style_for
+
+    owner=image_account()
+    project=app.state.canvas.project(owner['id'],body.project_id)
+    spec=next((asset for asset in project.get('production_assets',[]) if asset['key']==body.asset_key),None)
+    if not spec:
+        raise HTTPException(404,'资产不属于当前项目')
+    if app.state.operations.config().get('generation_paused'):
+        raise HTTPException(503,'管理员已暂停生成')
+    provider=image_provider(body.provider_id,body.model)
+    prompt=body.prompt.strip() or image_prompt(spec,style_for(project))
+    view='turnaround' if spec['kind']=='character' and not body.prompt.strip() else None
+    if view:
+        prompt+='\nCharacter turnaround sheet, front full body, side full body, back full body and facial close-up, same outfit and lighting.'
+    job_body=body.model_copy(update={'prompt':prompt})
+    context={'project_id':project['id'],'script_id':project.get('script_id'),'asset_key':spec['key'],'asset_view':view}
+    app.state.accounts.limit('asset-api:'+owner['id'],24,60)
+    queue=app.state.asset_image_queue
+    job=queue.submit(owner['id'],lambda:generate_images(owner,provider,job_body,context))
+    return queue.status(owner['id'],job.id)
+
+
+@app.get('/production/external-asset-jobs/{identifier}')
+def external_asset_status(identifier: str):
+    return app.state.asset_image_queue.status(image_account()['id'],identifier)
 
 
 @app.get('/images/{filename}')

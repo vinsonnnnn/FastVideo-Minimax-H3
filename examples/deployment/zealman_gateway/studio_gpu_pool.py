@@ -396,12 +396,43 @@ class Fleet:
             db.execute('INSERT OR REPLACE INTO gpu_uploads VALUES(?,?,?)', (node['id'], asset['id'], name))
         return name
 
+    def upload_video_output(self, owner, asset_id, node):
+        rows=self.accounts.rows("SELECT * FROM media WHERE id=? AND user_id=? AND kind='output' AND lower(path) LIKE '%.mp4'",
+                                (asset_id,owner))
+        if not rows:
+            raise HTTPException(404,'视频素材不存在')
+        limit=100*1024*1024
+        with self.open_media(rows[0]) as response:
+            content=response.read(limit+1)
+        if not (12<=len(content)<=limit) or b'ftyp' not in content[:32]:
+            raise HTTPException(422,'视频后期需要有效且小于 100 MiB 的 MP4')
+        boundary='LichTV'+secrets.token_hex(12)
+        filename=f'lichtv-video-{asset_id}.mp4'
+        body=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: video/mp4\r\n\r\n'.encode()
+              +content+f'\r\n--{boundary}--\r\n'.encode())
+        headers={'Content-Type':'multipart/form-data; boundary='+boundary}
+        if node.get('api_key'):
+            headers['Authorization']='Bearer '+node['api_key']
+        request=urllib.request.Request(node['base_url']+'/api/comfy/upload/file',data=body,headers=headers)
+        with urllib.request.urlopen(request,timeout=120) as response:
+            result=json.load(response)
+        path=(result.get('subfolder','').strip('/')+'/'+result['name']).lstrip('/')
+        if not path or any(part in ('','.','..') for part in path.split('/')) or '\\' in path:
+            raise HTTPException(502,'节点返回的素材路径无效')
+        return path
+
     def bind_payload(self, node, job):
         payload = json.loads(job['payload'])
         plan = next(p for p in self.catalog(node) if p['id'] == job['workflow'])
         target = copy.deepcopy(plan['workflow_template'])
         config = target['_api_config']
         values = dict(plan['input_values'])
+        if not plan.get('duration_key'):
+            from studio_asset_pipeline import image_size_fields
+            for key, alias in zip(image_size_fields(plan), ('lichtv_image_width','lichtv_image_height')):
+                if not config['enabledParams'].get(key) and type(payload['input_values'].get(alias)) is int:
+                    config['enabledParams'][key]=True
+                    config.setdefault('apiNames',{})[key]=alias
         first = ''
         for key, on in config['enabledParams'].items():
             if not on:
@@ -409,7 +440,9 @@ class Fleet:
             number, field = key.rsplit(':', 1)
             alias = config.get('apiNames', {}).get(key, field)
             value = payload['input_values'].get(alias, values.get(alias))
-            if field.startswith('ref_image_') or field in ('image', 'image_path'):
+            if plan.get('postprocess') and alias=='ref_video_0':
+                value=self.upload_video_output(job['user_id'],value,node)
+            elif field.startswith('ref_image_') or field in ('image', 'image_path'):
                 value = self.upload_reference(job['user_id'], value, node)
                 first = first or value
             if key == plan.get('duration_key'):
@@ -441,7 +474,10 @@ class Fleet:
     def dispatch(self, node, job):
         try:
             payload = self.bind_payload(node, job)
-        except Exception:
+        except Exception as error:
+            if isinstance(error,HTTPException) and error.status_code in (404,422) and job['workflow'].startswith(('API-M20','API-Z10')):
+                self.accounts.finish(job['id'],False,error=error.detail)
+                return
             # No inference POST has happened: safe to keep the paid job queued.
             with self.accounts.transaction() as db:
                 db.execute("UPDATE jobs SET status='queued',node_id=NULL,retry_after=?,wait_reason=?,updated_at=? WHERE id=? AND status='preparing'", (time.time() + 30, '等待参考素材或节点预设恢复，可取消退款', time.time(), job['id']))

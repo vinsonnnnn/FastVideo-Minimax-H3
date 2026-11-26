@@ -1,13 +1,14 @@
+import {requestId} from '/studio-request-id.js';
 import {createVisualAssets} from '/studio-visual-assets.js';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const kinds={character:'角色',location:'场景',prop:'道具'};
 const statuses={queued:'排队中',preparing:'准备素材',submitting:'正在提交',running:'生成中',done:'已完成',failed:'失败 · 已退款',cancelled:'已取消',review:'待管理员核对'};
-export function createProduction({toast,modal,refresh,go,openCanvas,openExport,textModels}) {
+export function createProduction({toast,modal,refresh,go,openCanvas,openExport,textModels,imageModels}) {
  const state={view:'asset-plan',active:false,projects:[],projectId:'',scripts:[],assets:[],workflows:[],items:[],shots:[],jobs:[],videos:null,selected:new Set(),dirty:false,busy:false,workflow:'',shotPage:0,descending:localStorage.getItem('lichtv-shot-order')!=='asc',ratio:'1:1 (Square)',megapixels:1};
  const send=(body,method='POST')=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  async function request(path,options={}){const response=await fetch(path,{cache:'no-store',...options});const data=await response.json();if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'内容格式不正确，请检查后重试');return data;}
  const project=()=>state.projects.find(p=>p.id===state.projectId);
- const visualAssets=createVisualAssets({state,project,request,send,modal,load,refresh,toast,saveAssets,action});
+ const visualAssets=createVisualAssets({state,project,request,send,modal,load,refresh,toast,saveAssets,action,imageModels});
  let loadVersion=0, renderedData='', guideStoryboard=false;
  const linkedDrafts=new Set();
  const editorFocused=()=>document.activeElement?.closest('.pd-workspace input,.pd-workspace textarea,.pd-workspace select');
@@ -15,7 +16,10 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
   const version=++loadVersion;
   const [canvas,library,images,workflows,jobs,videoWorkflows]=await Promise.all([request('/api/h3-canvas'),request('/studio-api/library'),request('/studio-api/canvas/assets'),request('/studio-api/production/image-workflows'),request('/studio-api/accounts/jobs'),request('/studio-api/accounts/workflows')]);
   const projectId=canvas.files.canvas.projects.some(p=>p.id===state.projectId)?state.projectId:canvas.files.canvas.activeId||canvas.files.canvas.projects[0]?.id||'';
-  const videos=projectId?await request('/studio-api/production/projects/'+projectId+'/videos'):null;
+  const videos=projectId&&state.view!=='asset-plan'
+   ?await request('/studio-api/production/projects/'+projectId+'/videos').catch(error=>{
+    window.lichtvDiagnostic?.('分镜视频列表',error.message);return state.projectId===projectId?state.videos:null;
+   }):null;
   if(version!==loadVersion||background&&(!state.active||state.dirty||state.busy||editorFocused()||document.querySelector('dialog[open]')))return;
   const visibleJobs=state.view==='asset-plan'
    ?jobs.items.filter(job=>job.context?.project_id===projectId&&job.context.asset_key)
@@ -28,7 +32,8 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
   if(state.projectId!==projectId)state.selected.clear();
   state.projectId=projectId;
   state.projects=canvas.files.canvas.projects;state.scripts=library.scripts;state.items=images.items;state.jobs=jobs.items;state.defaults=library.defaults;state.platformTextReady=library.platform_text_ready;
-  state.videoWorkflows=videoWorkflows.items.filter(w=>w.credits_per_second>0);state.workflows=workflows.items;if(!state.workflows.some(w=>w.id===state.workflow))state.workflow=state.workflows.find(w=>w.id.startsWith('API-B18'))?.id||state.workflows[0]?.id||'';
+  state.imageProviders=library.providers.filter(p=>p.kind==='image');state.stageModels=library.stage_models;
+  state.videoWorkflows=videoWorkflows.items.filter(w=>w.credits_per_second>0);state.videoTools=videoWorkflows.items.filter(w=>w.postprocess);state.workflows=workflows.items;if(!state.workflows.some(w=>w.id===state.workflow))state.workflow='';
   state.assets=(project()?.production_assets||[]).map(a=>({...a}));
   state.shots=(project()?.nodes||[]).filter(n=>n.type==='api').map((n,i)=>({id:n.id,title:n.title||'镜头'+(i+1),prompt:n.prompt||'',sourceDraft:Boolean(n.source_prompt&&n.prompt===n.source_prompt),durationReason:n.duration_reason,seconds:n.api?.duration||5,continuity:n.continuity||{enabled:false,frame:'last'},workflow:n.api?.workflowId,ratio:n.api?.aspectRatio,quality:n.api?.megapixels,images:[...(n.images||[])],asset_keys:[...(n.asset_keys||[])]}));
   state.shotPage=Math.min(state.shotPage,Math.max(0,Math.ceil(state.shots.length/8)-1));
@@ -36,12 +41,32 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
   if(state.active&&!(background&&state.view==='asset-plan'&&visualAssets.refreshPolling()))refresh();
  }
  async function open(view,scriptId){
-  if(state.dirty&&!confirm('有未保存的编辑，是否离开并重新读取？'))return;
+  if(state.dirty){if(state.view==='asset-plan')await saveAssets();else if(state.view==='storyboard')await saveShots();}
   if(scriptId){const data=await request('/studio-api/canvas/import-script',send({script_id:scriptId}));state.projectId=data.project.id;}
   guideStoryboard=view==='storyboard'&&Boolean(scriptId||state.view==='asset-plan');
+  if(view==='storyboard'&&state.active&&state.view==='asset-plan'&&state.projectId){
+   let missing;
+   try {({missing}=await request('/studio-api/production/projects/'+state.projectId+'/storyboard-readiness'));}
+   catch(error){
+    window.lichtvDiagnostic?.('资产到分镜校验',error.message);
+    missing=[{label:'就绪检查暂时不可用，仍可手动进入分镜'}];
+   }
+   if(missing.length){
+    const dialog=modal('进入分镜前检查资产',`<ul>${missing.map((item,i)=>`<li>${esc(item.label)} ${item.kind?`<button type="button" class="ws-button" data-pd-fix="${i}">去设定</button>`:''}</li>`).join('')}</ul><footer><button type="button" class="ws-button ws-primary" data-pd-skip>跳过缺图，进入分镜</button></footer>`);
+    dialog.addEventListener('click',e=>{
+     const fix=e.target.closest('[data-pd-fix]');
+     if(fix){const row=missing[Number(fix.dataset.pdFix)];dialog.close();visualAssets.focusAsset(row.kind,row.key);}
+     if(e.target.closest('[data-pd-skip]')){guideStoryboard=false;dialog.close();switchView(view);}
+    });
+    return;
+   }
+  }
+  switchView(view);
+ }
+ function switchView(view){
   state.view=view;state.selected.clear();state.shotPage=0;go(view);
  }
- function modelReady(){if(state.defaults?.text||state.platformTextReady)return true;textModels();toast('请配置文本模型并设为默认，AI步骤会使用该模型',true);return false;}
+ function modelReady(stage){if(state.stageModels?.[stage]||state.defaults?.text||state.platformTextReady)return true;textModels();toast('请配置文本模型并设为默认，AI步骤会使用该模型',true);return false;}
  function chooser(){return `<section class="ws-panel pd-chooser"><label class="ws-label">当前项目<select data-pd-project><option value="">请选择项目</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===state.projectId?'selected':''}>${esc(p.title)}</option>`).join('')}</select></label><label class="ws-label">从剧本继续<select data-pd-script><option value="">选择剧本，建立关联项目</option>${state.scripts.map(s=>`<option value="${s.id}">${esc(s.title)}</option>`).join('')}</select></label><span class="pd-save-state">${state.dirty?'有未保存编辑':'已同步到当前账号'}</span></section>`;}
  function button(label,action,primary=false,disabled=false){return `<button class="ws-button ${primary?'ws-primary':''}" data-pd="${action}" ${disabled?'disabled':''}>${label}</button>`;}
  function heading(title,description,actions){return `<header class="ws-heading"><div><span class="ws-eyebrow">STORY PRODUCTION</span><h1>${title}</h1><p>${description}</p></div><div class="pd-actions">${actions}</div></header>`;}
@@ -133,7 +158,7 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
    const body={workflow_id:choice.workflow.id,aspect_ratio:choice.ratio};
    if(choice.quality)body.megapixels=choice.quality;
    const fingerprint=JSON.stringify([projectId,shotId,shot.prompt,shot.seconds,shot.images,shot.continuity,body]);
-   if(state.shotSubmission?.fingerprint!==fingerprint)state.shotSubmission={fingerprint,key:crypto.randomUUID()};
+   if(state.shotSubmission?.fingerprint!==fingerprint)state.shotSubmission={fingerprint,key:requestId()};
    await request('/studio-api/canvas/checkpoint',send({}));
    await request(`/studio-api/production/projects/${projectId}/shots/${shotId}/video`,send({...body,idempotency_key:state.shotSubmission.key}));
    state.shotSubmission=null;
@@ -148,7 +173,7 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
     <header class="pd-shot-heading"><strong>${shot.sourceDraft?'原文草稿':'镜头'} ${index+1}</strong><input data-pd-shot="${id}" data-field="title" aria-label="镜头名称" value="${esc(shot.title)}" maxlength="120"><button class="ws-button" data-pd-move="${id}" data-offset="-1" ${index===0?'disabled':''} aria-label="镜头向前">↑</button><button class="ws-button" data-pd-move="${id}" data-offset="1" ${index===state.shots.length-1?'disabled':''} aria-label="镜头向后">↓</button><button class="ws-button" data-pd-delete-shot="${id}">移除镜头</button><button class="ws-button" data-pd-divide="${id}">再拆两镜</button><button class="ws-button" data-pd-combine="${id}" ${index?'':'disabled'}>合并上一镜</button></header>
     <section class="dc-continuity"><label><input type="checkbox" data-pd-continuity="${id}" ${shot.continuity.enabled?'checked':''} ${index===0&&!shot.continuity.enabled?'disabled':''}>镜头接续参考</label><select aria-label="接续方式" data-pd-frame="${id}" ${index===0?'disabled':''}><option value="last" ${shot.continuity.frame==='last'?'selected':''}>上一镜头尾帧</option><option value="random" ${shot.continuity.frame==='random'?'selected':''}>上一镜头随机帧</option>${shot.continuity.frame==='at'?'<option value="at" selected>已选视频帧</option>':''}${shot.continuity.frame==='upload'?'<option value="upload" selected>自选图片</option>':''}</select><button class="ws-button" data-pd-pick-frame="${id}">自由选帧 / 上传接续图</button><small>启用后预留第 9 槽</small></section>
     <div class="pd-shot-settings">
-      <label class="ws-label">工作流<select data-pd-shot-option="${id}" data-field="workflow">${choice.available.map(w=>`<option value="${esc(w.id)}" ${w.id===choice.workflow?.id?'selected':''}>${esc(w.id.replace(/^API-/,''))}</option>`).join('')||'<option value="">无可用工作流</option>'}</select></label>
+      <label class="ws-label">工作流<select data-pd-shot-option="${id}" data-field="workflow">${choice.available.map(w=>`<option value="${esc(w.id)}" ${w.id===choice.workflow?.id?'selected':''}>${esc(w.title||w.id.replace(/^API-/,''))} · ${esc(w.status||'')}</option>`).join('')||'<option value="">无可用工作流</option>'}</select></label>
       <label class="ws-label">画幅<select data-pd-shot-option="${id}" data-field="ratio">${videoRatios.map(([value,label])=>`<option value="${value}" ${value===choice.ratio?'selected':''}>${label}</option>`).join('')}</select></label>
       <label class="ws-label">时长（秒）<input data-pd-shot="${id}" data-field="seconds" type="number" min="1" max="15" value="${shot.seconds}"></label>
       <label class="ws-label">分辨率<select data-pd-shot-option="${id}" data-field="quality" ${choice.qualities.length?'':'disabled'}>${choice.qualities.map(q=>`<option value="${q}" ${q===choice.quality?'selected':''}>${videoQualityLabels[q]}</option>`).join('')||'<option value="">工作流预设</option>'}</select></label>
@@ -167,7 +192,25 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
     button('从分镜拆解资产','plan-story-assets',false,state.busy||!project())+button('AI拆分分镜','plan-shots',false,state.busy||!project())+button('去画布精修','canvas',false,!state.shots.length))+
     chooser()+`<div class="pd-actions pd-toolbar">${button('保存分镜','save-shots',true,!state.shots.length)}${button('添加镜头','add-shot',false,!project())}${button(state.descending?'倒序显示 ↓':'正序显示 ↑','toggle-order')}${button('返回资产图','assets')}<span class="ws-helper">${state.shots.length} 个镜头 · 约 ${state.shots.reduce((n,s)=>n+Number(s.seconds),0)} 秒</span></div>${shotPager()}<div class="pd-shots">${cards||'<div class="ws-empty"><h3>还没有分镜</h3><p>先关联剧本，再使用AI拆分或手动添加。</p></div>'}</div>`;
  }
- function videoView(){const p=project(),done=new Map((state.videos?.items||[]).map(v=>[v.scene_id,v]));return heading('让每个分镜，都成为成片。','进入批量生成板提交 H3 任务；完成视频按分镜顺序汇总，再交给剪映。',button('进入批量生成板','canvas',true,!p)+button('按分镜顺序导出 →','export',false,!done.size))+chooser()+`<p class="ws-helper">已完成 ${done.size} / ${state.videos?.total_shots||0} 个分镜 · 单卡按队列执行 · 每秒2积分，生成失败退回。</p><div class="pd-videos">${(p?.nodes||[]).map((node,index)=>{const video=done.get(node.id),job=state.jobs.find(j=>j.seconds>0&&j.context?.project_id===p.id&&j.context.scene_id===node.id);return `<article class="ws-panel pd-video"><header><strong>${index+1}. ${esc(node.title||'镜头')}</strong><span>${video?'已完成':job?statuses[job.status]||esc(job.status):'待生成'}</span></header>${video?`<video src="${esc(video.url)}" controls preload="metadata"></video><a class="ws-button" href="${esc(video.url)}" target="_blank" rel="noopener">打开成片</a><button class="ws-button" data-pd-extract="${video.job_id}" data-mode="last">保存尾帧</button><button class="ws-button" data-pd-extract="${video.job_id}" data-mode="random">保存随机帧</button>`:'<div class="pd-asset-empty">等待本镜头成片</div>'}<p>${esc(node.prompt?.slice(0,180))}</p></article>`;}).join('')||'<p class="ws-helper">请先选择项目并创建分镜。</p>'}</div>`;}
+ function videoPostMarkup(video){
+  const items=state.jobs.filter(job=>job.context?.project_id===state.projectId&&job.context.scene_id===video.scene_id&&job.context.video_media_id);
+  return `<div class="pd-actions"><button type="button" class="ws-button" data-pd-postprocess="${esc(video.scene_id)}">视频补帧 / 超分</button>${items.map(job=>{
+   const uri=job.result?.results?.find(row=>row.url?.startsWith('/studio-api/accounts/media/'))?.url;
+   return uri?`<a class="ws-button" href="${esc(uri)}" target="_blank" rel="noopener">查看${job.workflow.startsWith('API-Z10')?'补帧':'超分'}成片</a>`:`<small>${esc(statuses[job.status]||'')} ${job.queue_position?'第 '+job.queue_position+' 位':''}</small>`;
+  }).join('')}</div>`;
+ }
+ function videoPostprocess(sceneId){
+  const video=state.videos?.items.find(v=>v.scene_id===sceneId), tools=state.videoTools||[];
+  if(!video||!tools.length)throw Error('没有可用的后期工作流');
+  const projectId=state.projectId;
+  modal('处理当前镜头成片',`<label class="ws-label">工作流<select name="tool">${tools.map(w=>`<option value="${esc(w.id)}">${esc(w.title)} · ${esc(w.status)}</option>`).join('')}</select></label><p class="ws-helper">对当前 MP4 做后期处理，成片会在本镜头下方显示。默认导出仍使用原片。</p><footer><button type="submit" class="ws-button ws-primary">提交后期任务</button></footer>`,async form=>{
+   const mediaId=new URL(video.url,location.href).pathname.split('/').at(-1);
+   await request('/studio-api/accounts/jobs',send({workflow_id:form.elements.tool.value,prompt:'处理已生成的镜头成片',
+    video_media_id:mediaId,project_id:projectId,scene_id:sceneId,idempotency_key:requestId()}));
+   await load();toast('视频后期任务已加入 GPU 队列');
+  });
+ }
+ function videoView(){const p=project(),done=new Map((state.videos?.items||[]).map(v=>[v.scene_id,v]));return heading('让每个分镜，都成为成片。','进入批量生成板提交 H3 任务；完成视频按分镜顺序汇总，再交给剪映。',button('进入批量生成板','canvas',true,!p)+button('按分镜顺序导出 →','export',false,!done.size))+chooser()+`<p class="ws-helper">已完成 ${done.size} / ${state.videos?.total_shots||0} 个分镜 · 单卡按队列执行 · 每秒2积分，生成失败退回。</p><div class="pd-videos">${(p?.nodes||[]).map((node,index)=>{const video=done.get(node.id),job=state.jobs.find(j=>j.seconds>0&&j.context?.project_id===p.id&&j.context.scene_id===node.id);return `<article class="ws-panel pd-video"><header><strong>${index+1}. ${esc(node.title||'镜头')}</strong><span>${video?'已完成':job?statuses[job.status]||esc(job.status):'待生成'}</span></header>${video?`<video src="${esc(video.url)}" controls preload="metadata"></video><a class="ws-button" href="${esc(video.url)}" target="_blank" rel="noopener">打开成片</a><button class="ws-button" data-pd-extract="${video.job_id}" data-mode="last">保存尾帧</button><button class="ws-button" data-pd-extract="${video.job_id}" data-mode="random">保存随机帧</button>${videoPostMarkup(video)}`:'<div class="pd-asset-empty">等待本镜头成片</div>'}<p>${esc(node.prompt?.slice(0,180))}</p></article>`;}).join('')||'<p class="ws-helper">请先选择项目并创建分镜。</p>'}</div>`;}
  function render(view){state.view=view;return `<div class="pd-workspace">${view==='asset-plan'?assetView():view==='storyboard'?storyboard():videoView()}</div>`;}
  async function saveAssets(){if(!state.projectId)throw Error('请先选择项目');await request('/studio-api/production/projects/'+state.projectId+'/assets',send({items:state.assets},'PUT'));state.dirty=false;}
  async function saveShots(){
@@ -190,11 +233,11 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
   if(name==='select-all'){state.selected=state.selected.size===state.assets.length?new Set():new Set(state.assets.map(a=>a.key));refresh();return;}
   if(name==='save-assets'){await saveAssets();await load();toast('资产清单已保存');return;}
   if(name==='save-shots'){await saveShots();await load();toast('分镜已保存，关联资产图已带入镜头');return;}
-  if(name==='add-shot'){state.shotPage=state.descending?0:Math.floor(state.shots.length/pageSize);state.shots.push({id:'shot_'+crypto.randomUUID().replaceAll('-',''),title:'新镜头',prompt:'',seconds:5,images:[],continuity:{enabled:false,frame:'last'},asset_keys:[]});state.dirty=true;refresh();return;}
-  if(name==='add-asset'){modal('添加角色 / 场景 / 道具',`<label class="ws-label">类型<select name="kind">${Object.entries(kinds).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label class="ws-label">名称<input name="name" required maxlength="120"></label><label class="ws-label">统一外观描述<textarea name="description" rows="5" maxlength="6000" required></textarea></label><footer><button type="submit" class="ws-button ws-primary">添加并保存</button></footer>`,async form=>{state.assets.push({key:'asset_'+crypto.randomUUID().replaceAll('-',''),kind:form.elements.kind.value,name:form.elements.name.value,description:form.elements.description.value,image_ids:[]});await saveAssets();await load();});return;}
+  if(name==='add-shot'){state.shotPage=state.descending?0:Math.floor(state.shots.length/pageSize);state.shots.push({id:'shot_'+requestId(),title:'新镜头',prompt:'',seconds:5,images:[],continuity:{enabled:false,frame:'last'},asset_keys:[]});state.dirty=true;refresh();return;}
+  if(name==='add-asset'){modal('添加角色 / 场景 / 道具',`<label class="ws-label">类型<select name="kind">${Object.entries(kinds).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label class="ws-label">名称<input name="name" required maxlength="120"></label><label class="ws-label">统一外观描述<textarea name="description" rows="5" maxlength="6000" required></textarea></label><footer><button type="submit" class="ws-button ws-primary">添加并保存</button></footer>`,async form=>{state.assets.push({key:'asset_'+requestId(),kind:form.elements.kind.value,name:form.elements.name.value,description:form.elements.description.value,image_ids:[]});await saveAssets();await load();});return;}
   if(name==='plan-assets'||name==='plan-story-assets'){
    if(state.busy)return;
-   if(!project()?.script_id)throw Error('请先选择关联剧本的项目');if(!modelReady())return;if(state.dirty){if(name==='plan-story-assets')await saveShots();else await saveAssets();}
+   if(!project()?.script_id)throw Error('请先选择关联剧本的项目');if(!modelReady('assets'))return;if(state.dirty){if(name==='plan-story-assets')await saveShots();else await saveAssets();}
    if(state.assets.length&&!confirm('Skill将合并同名设定并更新描述，保留已有图片、其他资产与分镜。是否继续？'))return;
    state.busy=true;refresh();try{await request('/studio-api/production/assets',send({script_id:project().script_id,project_id:state.projectId,source:name==='plan-story-assets'?'storyboard':'script'}));await load();if(name==='plan-story-assets')go('asset-plan');toast('已提取角色、场景与道具，原分镜已保留');}finally{state.busy=false;refresh();}return;
   }
@@ -202,11 +245,11 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
    if(state.busy)return;if(!state.selected.size||state.selected.size>20)throw Error('每批请选择1–20项资产');state.busy=true;refresh();
    const selection={project_id:state.projectId,asset_keys:[...state.selected],workflow_id:state.workflow,aspect_ratio:state.ratio,megapixels:state.megapixels,...(view?{view}:{})};
    const fingerprint=JSON.stringify([selection,state.assets]);
-   if(state.assetSubmission?.fingerprint!==fingerprint)state.assetSubmission={fingerprint,key:crypto.randomUUID()};
+   if(state.assetSubmission?.fingerprint!==fingerprint)state.assetSubmission={fingerprint,key:requestId()};
    try{await saveAssets();await request('/studio-api/production/asset-jobs',send({...selection,idempotency_key:state.assetSubmission.key}));state.assetSubmission=null;state.selected.clear();toast('资产图任务已入队，成功后自动关联分镜');await load();}finally{state.busy=false;refresh();}return;
   }
   if(name==='plan-shots'){
-   if(!modelReady())return;if(!state.assets.length)throw Error('请先建立资产清单');if(state.dirty)await saveShots();
+   if(!modelReady('storyboard'))return;if(!state.assets.length)throw Error('请先建立资产清单');if(state.dirty)await saveShots();
    const settings=project().storyboard_settings||{};
    modal('AI拆分分镜',`<p class="ws-helper">采用 H3 全参考六段式。重新生成会替换当前分镜，保留最近 3 版。</p>
     <label class="ws-label">拆分方式<select name="mode">${Object.entries({semantic:'按语义段（推荐）',sentence:'按句',time:'按单镜时长上限',count:'按目标镜头数'}).map(([key,label])=>`<option value="${key}" ${settings.mode===key?'selected':''}>${label}</option>`).join('')}</select></label>
@@ -250,13 +293,17 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
    const cut=Math.ceil(chunks.length/2);
    const build=parts=>sections.detailed_description?compose({...sections,detailed_description:'[Shot 1] '+parts.join(' ').replace(/\[Shot \d+\]/g,'').trim()}):parts.join(' ');
    const first=Math.floor(shot.seconds/2);
-   const next={...shot,id:'shot_'+crypto.randomUUID().replaceAll('-',''),title:shot.title+'（续）',
+   const next={...shot,id:'shot_'+requestId(),title:shot.title+'（续）',
     prompt:build(chunks.slice(cut)),seconds:shot.seconds-first,durationReason:'手工拆分原镜头',images:[],continuity:{enabled:false,frame:'last'}};
    shot.prompt=build(chunks.slice(0,cut));shot.seconds=first;shot.durationReason='手工拆分原镜头';
    state.shots.splice(index+1,0,next);
   }
   state.dirty=true;refresh();
  }
+ document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-pd-postprocess]');
+  if(button)try{videoPostprocess(button.dataset.pdPostprocess);}catch(error){toast(error.message,true);}
+ });
  document.addEventListener('click',e=>{const target=e.target.closest('[data-pd-pick-image],[data-pd-clear-image],[data-pd-shift],[data-pd-replace],[data-pd-generate-shot],[data-pd-pick-frame],[data-pd],[data-pd-remove],[data-pd-divide],[data-pd-combine],[data-pd-delete-shot],[data-pd-move],[data-pd-extract]');if(!target)return;(async()=>{
   if(target.dataset.pdPickImage||target.dataset.pdReplace){await chooseShotImage(target.dataset.pdPickImage||target.dataset.pdReplace,target.dataset.slot===undefined?undefined:Number(target.dataset.slot));return;}
   if(target.dataset.pdClearImage){if(confirm('移除这张镜头参考图？素材库中的原图会保留。'))await changeReference(target.dataset.pdClearImage,{slot:Number(target.dataset.slot)});return;}
@@ -333,14 +380,19 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
     return id&&!shot.images.some(image=>image?.id===id);
    }));
    if(!linkedDrafts.has(key)&&(missing||state.shots.some(shot=>shot.sourceDraft))){
-    await request('/studio-api/production/projects/'+current+'/sync-storyboard-assets',send({}));
-    linkedDrafts.add(key);
-    if(state.active&&state.view==='storyboard'&&state.projectId===current&&!state.dirty)await load();
+    try{
+     await request('/studio-api/production/projects/'+current+'/sync-storyboard-assets',send({}));
+     linkedDrafts.add(key);
+     if(state.active&&state.view==='storyboard'&&state.projectId===current&&!state.dirty)await load();
+    }catch(error){
+     window.lichtvDiagnostic?.('分镜自动关联',error.message);
+     toast('资产自动关联暂未完成，仍可编辑和保存分镜。'+error.message,true);
+    }
    }
   }
   if(guide&&state.view==='storyboard'&&state.active&&project()?.script_id&&
      (!state.shots.length||state.shots.every(shot=>shot.sourceDraft))){
-   if(state.assets.length)await action('plan-shots');else toast('先建立资产清单，再用 H3 六段式生成分镜');
+   if(state.assets.some(asset=>asset.image_ids?.length)&&(state.platformTextReady||state.defaults?.text||state.stageModels?.storyboard))await action('plan-shots');
   }
  }};
 }

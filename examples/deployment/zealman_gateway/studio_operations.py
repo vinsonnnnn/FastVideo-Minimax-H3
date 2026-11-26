@@ -25,6 +25,18 @@ class TextPresetDefault(BaseModel):
     provider_id: Literal['platform-deepseek', 'platform-kimi']
 
 
+class WorkflowLabel(BaseModel):
+    id: str = Field(min_length=1,max_length=200)
+    title: str = Field(default='',max_length=120)
+    group: str = Field(default='',max_length=40)
+    description: str = Field(default='',max_length=600)
+
+
+class WorkflowImport(BaseModel):
+    items: list[WorkflowLabel] = Field(min_length=1,max_length=100)
+    enable: bool = False
+
+
 class SoftwareInput(BaseModel):
     registration_open:bool=True
     generation_paused:bool=False
@@ -59,7 +71,9 @@ class Operations:
             key=value.get('api_key','')
             if key or not configured_only:
                 result.append({'id':identifier,'name':name,'kind':'text','base_url':base_url,'api_key':key,
-                               'models':[value.get('model',default_model)],'api_keys':value.get('extra_api_keys',[]),'shared':True})
+                               'models':list(dict.fromkeys([value.get('model',default_model),
+                                                          *(['deepseek-flash','deepseek-v4-pro'] if identifier=='platform-deepseek' else [])])),
+                               'api_keys':value.get('extra_api_keys',[]),'shared':True})
         return result
 
     def models(self):
@@ -119,6 +133,7 @@ class Operations:
         value=body.model_dump();old=self.config()
         value['text_api_key']='' if body.clear_text_key else body.text_api_key or old.get('text_api_key','')
         value.pop('clear_text_key')
+        if 'workflow_labels' in old:value['workflow_labels']=old['workflow_labels']
         with self.accounts.transaction() as db:
             db.execute('INSERT OR REPLACE INTO software_settings VALUES(1,?)',(json.dumps(value),))
             db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',(user['id'],'更新软件设置（密钥不记入审计）',time.time()))
@@ -152,6 +167,24 @@ def install(app,accounts,runtime,user):
     def preset_default(body: TextPresetDefault, request: Request):
         ops.set_default_preset(user(request), body.provider_id)
         return {'success':True}
+
+    @app.post('/software/workflows/import')
+    def import_workflows(body: WorkflowImport, request: Request):
+        account=user(request)
+        ops.authorize(account)
+        ids={item.id for item in body.items}
+        if len(ids)!=len(body.items) or ids-{item['id'] for item in runtime.catalog}:
+            raise HTTPException(422,'请提供不重复的已安装工作流 ID')
+        with accounts.transaction() as db:
+            row=db.execute('SELECT payload FROM software_settings WHERE id=1').fetchone()
+            settings=json.loads(row[0]) if row else {}
+            settings.setdefault('workflow_labels',{}).update({item.id:item.model_dump(exclude={'id'}) for item in body.items})
+            if body.enable and settings.get('enabled_workflows') is not None:
+                settings['enabled_workflows']=sorted(set(settings['enabled_workflows']) | ids)
+            db.execute('INSERT OR REPLACE INTO software_settings VALUES(1,?)',(json.dumps(settings),))
+            db.execute('INSERT INTO software_audit(user_id,action,created_at) VALUES(?,?,?)',
+                       (account['id'],f'导入 {len(ids)} 条已安装工作流的显示配置',time.time()))
+        return {'count':len(ids)}
 
     @app.put('/software/admin')
     def save(body:SoftwareInput,request:Request):

@@ -88,7 +88,7 @@ window.lichtvOptimizeText=async(body,onProgress)=>{
   return task.result;
 };
 const productionViews=new Set(['asset-plan','storyboard','video-render']);
-const production=createProduction({toast,modal,refresh:()=>{if(productionViews.has(state.view))renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openExport:id=>workspace.exportProject(id),textModels:()=>workspace.modelDialog('text')});
+const production=createProduction({toast,modal,refresh:()=>{if(productionViews.has(state.view))renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openExport:id=>workspace.exportProject(id),textModels:()=>workspace.modelDialog('text'),imageModels:()=>workspace.modelDialog('image')});
 const directorViews=new Set(['visual-style','production-run','software-admin']);
 const directorPanel=createDirectorPanel({toast,modal,refresh:()=>{if(directorViews.has(state.view))renderSurface();},go:view=>setView(view),openProduction:async(view,id)=>{production.state.projectId=id;await production.open(view);},currentNovelId:()=>workspace.currentNovelId(),refreshModels:()=>workspace.load(),selectProject:id=>{production.state.projectId=id;},openScript:id=>workspace.openScript(id)});
 const lab=createLab({toast,modal,refresh:()=>{if(state.view==='lab')renderSurface();},go:view=>setView(view),openScript:async(id,projectId)=>{if(projectId)production.state.projectId=projectId;await workspace.openScript(id);},openProject:id=>canvas('open',{id})});
@@ -109,8 +109,27 @@ async function waitFor(predicate, timeout=20000) {
   const start=Date.now();
   while (!predicate()) { if (Date.now()-start>timeout) throw new Error("工作台连接超时，请稍后重试"); await new Promise(r=>setTimeout(r,100)); }
 }
+const diagnosticsKey='lichtv-workspace-events';
+window.lichtvDiagnostic=(event,message='')=>{
+  try{
+    const entries=JSON.parse(sessionStorage.getItem(diagnosticsKey)||'[]');
+    entries.push({at:new Date().toISOString(),event,view:state.view,detail:String(message).slice(0,200)});
+    sessionStorage.setItem(diagnosticsKey,JSON.stringify(entries.slice(-80)));
+  }catch{}
+};
+const applicationFetch=window.fetch.bind(window);
+window.fetch=async (...args)=>{
+  const response=await applicationFetch(...args);
+  if(response.status>=500){
+    const url=new URL(typeof args[0]==='string'?args[0]:args[0].url||args[0],location.href);
+    if(url.origin===location.origin&&(url.pathname.includes('/studio-api/')||url.pathname.includes('/api/')))
+      window.lichtvDiagnostic('API '+response.status,url.pathname);
+  }
+  return response;
+};
 function setView(view, nativePage) {
   if(!['home','releases'].includes(view) && !membership.requireLogin())return;
+  if(state.view!==view)window.lichtvDiagnostic('页面切换',state.view+' → '+view);
   state.view=view;
   document.body.classList.toggle("studio-native",view==="native");
   document.body.classList.toggle("studio-home-active",view!=="native");
@@ -317,7 +336,7 @@ async function launchTool(id) {
 }
 async function showServiceStatus() {
   if (!membership.requireLogin()) return;
-  const dialog = modal("服务状态", '<p class="ws-helper" role="status">正在读取 GPU 队列状态…</p><footer><button type="button" class="ws-button" data-refresh-service>刷新状态</button></footer>');
+  const dialog = modal("服务状态", '<p class="ws-helper" role="status">正在读取 GPU 队列状态…</p><footer><button type="button" class="ws-button" data-refresh-service>刷新状态</button><button type="button" class="ws-button" data-download-diagnostics>导出本次工作台诊断</button></footer>');
   const details = dialog.querySelector('[role="status"]');
   const refresh = dialog.querySelector("[data-refresh-service]");
   async function update() {
@@ -332,6 +351,11 @@ async function showServiceStatus() {
       refresh.disabled = false;
     }
   }
+  dialog.querySelector('[data-download-diagnostics]').onclick=()=>{
+    const href=URL.createObjectURL(new Blob([sessionStorage.getItem(diagnosticsKey)||'[]'],{type:'application/json'}));
+    const link=document.createElement('a');link.href=href;link.download='LichTV-工作台诊断.json';link.click();
+    setTimeout(()=>URL.revokeObjectURL(href),1000);
+  };
   refresh.onclick = update;
   await update();
 }
@@ -470,7 +494,11 @@ async function start() {
       attach();
     }else document.querySelector('[data-lichtv-api-apply]')?.remove();
     const page=e.detail.page,previous=state.lastPage;state.lastPage=page;
-    if(state.view==="native"&&previous==="zealman-h3canvas"&&page!=="zealman-h3canvas"&&state.requested!==page){setView("home");loadProjects();return;}
+    if(state.view==="native"&&previous==="zealman-h3canvas"&&page!=="zealman-h3canvas"&&state.requested!==page){
+      window.lichtvDiagnostic('原生画布路由变化',page);
+      if(page==='system-management'&&window.lichtvCanvasDraft.leaving()){setView("home");loadProjects();}
+      return;
+    }
     if(state.requested===page)state.requested=null;
     if(state.view==="native")document.querySelectorAll(".st-nav-button").forEach(el=>el.classList.toggle("is-active",el.dataset.page===page||el.dataset.pageNav===page));
   });
