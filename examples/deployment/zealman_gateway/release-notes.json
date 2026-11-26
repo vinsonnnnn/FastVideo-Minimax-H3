@@ -2,6 +2,21 @@
   "product": "LichTV",
   "releases": [
     {
+      "version": "1.5.7",
+      "date": "2026-11-26",
+      "status": "released",
+      "title": "公网子路径修复",
+      "added": [],
+      "fixed": [
+        "修复 /lichtv/ 入口的新工作台模块加载路径。"
+      ],
+      "validation": [
+        "新增子路径打包回归，公网入口通过 Chromium 登录与节点画布复测。"
+      ],
+      "deployment": "更新现有 /lichtv/ 入口的静态包与发布清单，GPU 进程和推理队列继续运行。",
+      "limitations": []
+    },
+    {
       "version": "1.5.6",
       "date": "2026-11-26",
       "status": "released",

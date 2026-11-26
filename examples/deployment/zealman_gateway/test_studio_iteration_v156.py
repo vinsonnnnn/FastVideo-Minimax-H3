@@ -183,3 +183,20 @@ def test_video_postprocess_controls_remain_owner_scoped(env, monkeypatch):
     monkeypatch.setattr(runtime.fleet,'upload_video_output',lambda user,identifier,node: 'owned-video.mp4')
     raw=runtime.accounts.rows('SELECT * FROM jobs')[0]
     assert runtime.fleet.bind_payload({'id':'primary','catalog':None},raw)['input_values']['ref_video_0']=='owned-video.mp4'
+
+
+def test_subpath_serves_new_static_modules_below_application_root(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    source=tmp_path/'root'
+    source.mkdir()
+    (source/'index.html').write_text('<head><script src="/studio-entry.js"></script></head>')
+    (source/'studio-entry.js').write_text("import {requestId} from '/studio-request-id.js?v=test';")
+    (source/'studio-request-id.js').write_text('export function requestId() {}')
+    output=tmp_path/'ip'
+    subprocess.run([sys.executable,str(Path(__file__).with_name('prepare_panel_subpath.py')),
+                    str(source),str(output)],check=True,capture_output=True)
+    assert "'/lichtv/studio-request-id.js?v=test'" in (output/'studio-entry.js').read_text()
+    assert (output/'studio-request-id.js').is_file()
