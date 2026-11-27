@@ -190,3 +190,5 @@ body.nc-is-fullscreen :is(.nc-viewport,.nc-library){height:100%;min-height:0}
 .dc-style-preview{margin-top:14px;padding:14px}
 .dc-style-preview img{display:block;width:min(100%,420px);border-radius:10px;margin:8px 0}
 .lc-canvas-context{display:inline-block;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#b6d5c8;font-size:11px}
+.nc-edges .nc-edge-video{stroke:#c3a0ff;stroke-dasharray:3 2}
+.nc-preview,.lc-imported-video{display:block;max-width:100%;max-height:220px;object-fit:contain}

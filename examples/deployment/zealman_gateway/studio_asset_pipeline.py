@@ -1,6 +1,7 @@
 """Static visual assets: script extraction, independent projects and image jobs."""
 import hashlib
 import json
+from math import sqrt
 from pathlib import Path
 import re
 import secrets
@@ -61,6 +62,38 @@ def accepts_prompt(plan):
                for key,on in config.get('enabledParams',{}).items())
 
 
+PHOTO_WORKFLOWS=('API-A08','API-D20','API-T15')
+DELIVERY_WORKFLOWS=('API-A08','API-B13','API-B20','API-D14','API-D20')
+DRAWN_STYLES={'anime','watercolor','lineart','ink','toon3d','stopmotion'}
+
+
+def image_style_prompt(style, description):
+    return f"ART DIRECTION — {style['name']}. {style['prompt']}\nScene: {description}"
+
+
+def negative_style_prompt(style):
+    if style['id'] in DRAWN_STYLES:
+        return 'photograph, photographic rendering, live-action photography, realistic camera bokeh, watermark'
+    return 'watermark, text overlay'
+
+
+def delivery_sinks(plan):
+    if not plan['id'].startswith(DELIVERY_WORKFLOWS):
+        return ()
+    return tuple(node for node,value in plan['workflow_template'].items()
+                 if value.get('class_type') in ('SaveImage','SaveImageAdvanced')
+                 and isinstance(value.get('inputs',{}).get('images'),list))
+
+
+def apply_delivery_size(target, sinks, width, height):
+    for sink in sinks:
+        node=target[sink]
+        identifier=max((int(key) for key in target if key.isdecimal()),default=0)+1
+        target[str(identifier)]={'class_type':'ImageScale','inputs':{'image':node['inputs']['images'],
+                                       'width':width,'height':height,'upscale_method':'lanczos','crop':'center'}}
+        node['inputs']['images']=[str(identifier),0]
+
+
 def image_size_fields(plan):
     template = plan['workflow_template']
     enabled = template['_api_config']['enabledParams']
@@ -71,6 +104,12 @@ def image_size_fields(plan):
             fields = (f'{node_id}:{width}', f'{node_id}:{height}')
             if all(enabled.get(field) for field in fields):
                 return fields
+    if plan['id'].startswith('API-C16-'):
+        latent=template.get('21',{})
+        inputs=latent.get('inputs',{})
+        if (latent.get('class_type')=='EmptyLatentImage' and inputs.get('width')==['60',0] and inputs.get('height')==['61',0]
+                and all(template.get(key,{}).get('class_type')=='INTConstant' for key in ('60','61'))):
+            return ('60:value','61:value')
     if plan['id'].startswith('API-A01-'):
         config = template.get('118', {})
         nodes = (template.get('515', {}), template.get('516', {}))
@@ -83,16 +122,34 @@ def image_size_fields(plan):
 
 
 def image_options(plan):
-    from studio_ratios import IMAGE_RATIOS, ORIGINAL_RATIOS, VIDEO_RATIOS
+    from studio_ratios import IMAGE_RATIOS, ORIGINAL_RATIOS, VIDEO_RATIOS, video_dimensions
     enabled = plan['workflow_template']['_api_config']['enabledParams']
-    fields = {key.split(':',1)[1] for key,on in enabled.items() if on}
-    selector = any(plan['workflow_template'][key.split(':',1)[0]].get('class_type') == 'ResolutionSelector'
+    fields = {key.rsplit(':',1)[1] for key,on in enabled.items() if on}
+    selector = any(plan['workflow_template'][key.rsplit(':',1)[0]].get('class_type') == 'ResolutionSelector'
                    for key,on in enabled.items() if on and key.endswith(':aspect_ratio'))
     dimensions = image_size_fields(plan)
-    return {
-        'aspect_ratios':list(IMAGE_RATIOS if dimensions else VIDEO_RATIOS if selector else ORIGINAL_RATIOS if 'aspect_ratio' in fields else ()),
-        'qualities':[.4,1,2] if dimensions or 'megapixels' in fields else [],
-    }
+    delivery=bool(delivery_sinks(plan))
+    ratios=list(IMAGE_RATIOS if dimensions else VIDEO_RATIOS if selector or delivery else ORIGINAL_RATIOS if 'aspect_ratio' in fields else ())
+    qualities=[.4,1,2] if dimensions or 'megapixels' in fields or delivery else []
+    canonical = dict.fromkeys(next(key for key in VIDEO_RATIOS if key.split()[0]==item.split()[0]) for item in ratios)
+    matrix = []
+    for ratio in canonical:
+        for quality in qualities:
+            entry={'aspect_ratio':ratio,'megapixels':quality}
+            if dimensions:
+                scale=VIDEO_RATIOS[ratio]
+                area=1024*1024*quality
+                entry['width'],entry['height']=(max(32,round(sqrt(area * factor)/32)*32) for factor in (scale,1/scale))
+            elif delivery:
+                entry['width'],entry['height']=video_dimensions(ratio,quality)
+            matrix.append(entry)
+    return {'aspect_ratios':ratios,'qualities':qualities,
+            'size_mode':'sampling' if dimensions or selector else 'delivery' if delivery else 'preset',
+            'default_width':864 if plan['id'].startswith(('API-A01','API-C16')) else None,
+            'default_height':480 if plan['id'].startswith(('API-A01','API-C16')) else None,
+            'size_matrix':matrix,
+            'style_support':accepts_prompt(plan) and not plan['id'].startswith(PHOTO_WORKFLOWS)}
+
 
 
 # 2026-11-15 isolated RTX 5090 measurements published in the workflow benchmark.
@@ -141,16 +198,20 @@ def workflow_details(runtime):
         status = '空闲' if any(n['free_slots'] for n in nodes) else '繁忙' if nodes else '暂不可派发'
         extra = descriptions.get(plan['id'], {})
         benchmark=next((seconds for prefix,seconds in BENCHMARK_SECONDS.items() if plan['id'].startswith(prefix)),None)
+        estimate=round(median(row['seconds'] for row in recent)) if len(recent)>=3 else benchmark
+        options={} if video else image_options(plan)
+        for entry in options.get('size_matrix',[]):
+            entry['estimated_seconds']=estimate
         details.append({'id':plan['id'], 'title':extra.get('title') or plan['id'].removeprefix('API-'),
                         'group':extra.get('group') or workflow_group(plan), 'status':status,
                         'execution':'ComfyUI · GPU 节点', 'billing':'2 积分/秒' if video else '占用 GPU，暂无视频积分扣费',
-                        'estimated_seconds':round(median(row['seconds'] for row in recent)) if len(recent)>=3 else benchmark,
+                        'estimated_seconds':estimate,
                         'reference_required':plan.get('reference_required',False), 'reference_slots':image_capacity(plan),
                         'description':extra.get('description',''), 'category':plan['category'], 'supports_prompt':has_prompt,
                         'postprocess':bool(plan.get('postprocess')),
                         'credits_per_second':2 if video else 0,
                         **({'aspect_ratios':list(VIDEO_RATIOS), 'video_qualities':video_qualities(plan)}
-                           if video else image_options(plan))})
+                           if video else options)})
     return details
 
 

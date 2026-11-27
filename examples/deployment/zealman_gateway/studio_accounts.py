@@ -173,7 +173,7 @@ class Accounts:
 
     def create_job(self, user, body, payload, seconds):
         fingerprint=dict(body)
-        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id'):
+        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id','style_id'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
         content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
@@ -198,7 +198,9 @@ class Accounts:
             db.execute('INSERT INTO jobs(id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,created_at,updated_at) '
                        "VALUES(?,?,?,?,?,?,?,?, 'queued',?,?)", (job_id, user['id'], body['idempotency_key'], body_hash,
                         body['workflow_id'], seconds, cost, json.dumps(payload, ensure_ascii=False), stamp, stamp))
-            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id','asset_view','video_media_id') if body.get(key)}
+            if payload.get('_lichtv_image_style'):
+                body={**body,'image_style':payload['_lichtv_image_style']}
+            context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id','asset_view','video_media_id','image_style') if body.get(key)}
             db.execute('UPDATE jobs SET input_json=? WHERE id=?',(content,job_id))
             if context:
                 db.execute('UPDATE jobs SET context_json=? WHERE id=?',(json.dumps(context),job_id))
@@ -335,6 +337,7 @@ class Generation(Input):
     scene_id: str | None = None
     aspect_ratio: str | None = Field(default=None, max_length=80)
     megapixels: float | None = Field(default=None, ge=0.15, le=2)
+    style_id: str | None = Field(default=None,max_length=100)
     reference_strength: float | None = Field(default=None,ge=0,le=1,allow_inf_nan=False)
     idempotency_key: str = Field(min_length=8, max_length=100)
 
@@ -371,9 +374,14 @@ class Runtime:
         if plan.get('duration_key') and body.megapixels is not None and body.megapixels not in video_qualities(plan):
             raise HTTPException(422, '该视频工作流未开放所选分辨率')
         field_names={key.rsplit(':',1)[-1] for key,on in plan['workflow_template']['_api_config']['enabledParams'].items() if on}
-        from studio_asset_pipeline import image_options, image_size_fields
+        from studio_asset_pipeline import delivery_sinks, image_options, image_size_fields, image_style_prompt, negative_style_prompt
         dimensions = () if plan.get('duration_key') else image_size_fields(plan)
         options = None if plan.get('duration_key') else image_options(plan)
+        selected_style = None
+        if body.style_id:
+            if not options or not options['style_support']:
+                raise HTTPException(422,'此工作流的风格固定，请使用支持风格提示词的图像工作流')
+            selected_style = self.creative_library.style(user['id'],body.style_id)
         if body.aspect_ratio:
             if body.aspect_ratio in IMAGE_RATIOS:
                 full_ratio = next(key for key in VIDEO_RATIOS if key.split()[0] == body.aspect_ratio.split()[0])
@@ -429,7 +437,10 @@ class Runtime:
             elif field=='enabled' and isinstance(template[node]['inputs'].get('enabled'),bool) and node+':image' in image_fields:
                 index=image_fields[node+':image'];value=bool(index<len(resolved_images) and resolved_images[index])
             elif (field in ('prompt','text','positive') or alias=='prompt') and not prompt_set:
-                value, prompt_set = body.prompt, True
+                value = image_style_prompt(selected_style,body.prompt) if selected_style else body.prompt
+                prompt_set = True
+            if selected_style and alias=='negative_prompt':
+                value=', '.join(x for x in (str(value or ''),negative_style_prompt(selected_style)) if x)
             if not plan.get('duration_key') and (field=='seed' or alias.endswith(':seed')) and type(value) is int:
                 value = secrets.randbelow(2**31)
             if field=='aspect_ratio' and body.aspect_ratio in VIDEO_RATIOS:value=body.aspect_ratio
@@ -468,6 +479,10 @@ class Runtime:
         seconds = body.seconds if duration else 0
         payload={'workflow_id': plan.get('submit_workflow_id', plan['id']), 'workflow_template': template,
                 'input_values': values, 'source': 'api', 'client_id': 'lichtv-' + user['id']}
+        if options and not dimensions and delivery_sinks(plan) and (body.aspect_ratio or body.megapixels):
+            payload['_lichtv_delivery_size']=video_dimensions(body.aspect_ratio or '16:9 (Widescreen)',body.megapixels or .4)
+        if selected_style:
+            payload['_lichtv_image_style']=selected_style['name']
         if dependency:payload['_lichtv_dependency']=dependency
         return payload, seconds
 
@@ -703,6 +718,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
         account = user(request)
         payload, seconds = runtime.prepare(body, account)
         job = accounts.create_job(account, body.model_dump(), payload, seconds)
+        if body.style_id:
+            app.state.creative_library.recent_style(account['id'],body.style_id)
         runtime.wake.set()
         return job
 

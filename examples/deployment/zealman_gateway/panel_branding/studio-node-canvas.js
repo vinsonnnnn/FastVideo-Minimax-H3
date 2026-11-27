@@ -1,8 +1,8 @@
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const types = {character:'角色',location:'场景',prop:'道具',image:'图片',style:'风格',shot:'镜头'};
+const types = {character:'角色',location:'场景',prop:'道具',image:'图片',style:'风格',shot:'镜头',video:'视频'};
 const statusNames = {queued:'排队中',preparing:'准备中',submitting:'提交中',running:'生成中',review:'待核对',done:'已完成',failed:'失败',cancelled:'已取消'};
 const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-const size = node => node.kind==='shot'?{w:290,h:240}:{w:195,h:159};
+const size = node => ['shot','video'].includes(node.kind)?{w:320,h:node.kind==='video'?355:258}:{w:195,h:159};
 
 export function createNodeCanvas({toast,modal,refresh}) {
   const state={active:false,items:[],assets:[],styles:[],projects:[],workflows:[],graph:null,selected:new Set(),
@@ -101,8 +101,8 @@ export function createNodeCanvas({toast,modal,refresh}) {
     if(!state.graph)return;
     if(graphNodes().length>=350){toast('当前画布已达节点上限',true);return;}
     const area=viewport();
-    const shot=kind==='shot';
-    const count=graphNodes().filter(node=>(node.kind==='shot')===shot).length;
+    const shot=['shot','video'].includes(kind);
+    const count=graphNodes().filter(node=>['shot','video'].includes(node.kind)===shot).length;
     const x=Math.min(19500,Math.round((area?.scrollLeft||0)/state.zoom)+(shot?275+(count%3)*320:40));
     const y=Math.min(19500,Math.round((area?.scrollTop||0)/state.zoom)+40+(shot?Math.floor(count/3)*275:count*179));
     const node={id:newId(),kind,name:types[kind],seconds:5,prompt:'',x,y,...details,...point};
@@ -134,7 +134,7 @@ export function createNodeCanvas({toast,modal,refresh}) {
   document.addEventListener('paste',event=>{
     const node=byId(event.target.closest('[data-nc-node]')?.dataset.ncNode);
     const file=[...(event.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));
-    if(!node||!file||['style','shot'].includes(node.kind))return;
+    if(!node||!file||['style','shot','video'].includes(node.kind))return;
     event.preventDefault();
     const form=new FormData();form.append('file',file);
     fetch('/studio-api/accounts/upload',{method:'POST',body:form}).then(async response=>{
@@ -159,21 +159,21 @@ export function createNodeCanvas({toast,modal,refresh}) {
     state.libraryHidden=!state.libraryHidden;localStorage.setItem('lichtv-node-library-hidden',state.libraryHidden?'1':'0');
     rerender();
   }
-  function canConnect(a,b){
-    return a&&b&&a.id!==b.id&&(a.kind!=='shot'&&b.kind==='shot'||['character','prop'].includes(a.kind)&&b.kind==='location');
+  const connections=new Set(['character:location','location:prop','character:image','image:location','image:prop',
+    'location:style','location:shot','image:shot','prop:shot','shot:style','shot:video']);
+  function canConnect(a,b){return a&&b&&a.id!==b.id&&connections.has([a.kind,b.kind].sort().join(':'));}
+  function neighbors(node){
+    return [...new Map(state.graph.edges.filter(e=>e.target===node.id||e.source===node.id)
+      .map(e=>byId(e.target===node.id?e.source:e.target)).filter(Boolean).map(item=>[item.id,item])).values()];
   }
-  function incoming(node){
-    const direct=state.graph.edges.filter(e=>e.target===node.id).map(e=>byId(e.source)).filter(Boolean);
-    const all=new Map(direct.map(item=>[item.id,item]));
-    if(node.kind==='shot')for(const scene of direct.filter(item=>item.kind==='location')){
-      for(const edge of state.graph.edges.filter(e=>e.target===scene.id)){
-        const item=byId(edge.source);if(item)all.set(item.id,item);
-      }
-    }
-    return {direct,all:[...all.values()]};
+  function materials(shot){
+    if(!shot)return [];
+    const direct=neighbors(shot).filter(n=>n.kind!=='video');
+    return [...direct,...direct.filter(n=>n.kind==='location').flatMap(scene=>
+      neighbors(scene).filter(n=>['character','prop','image','style'].includes(n.kind)))];
   }
   function addEdge(source,target) {
-    if(!canConnect(byId(source),byId(target))){toast('可将角色或道具连到场景，也可将素材直接连到镜头',true);return;}
+    if(!canConnect(byId(source),byId(target))){toast('角色请先连场景。视频需连镜头。素材关系支持双向',true);return;}
     if(state.graph.edges.some(e=>e.source===source&&e.target===target))return;
     if(state.graph.edges.length>=1800){toast('当前画布已达连线上限',true);return;}
     state.graph.edges.push({source,target});state.source=null;state.highlight=target;changed();rerender();
@@ -203,7 +203,8 @@ export function createNodeCanvas({toast,modal,refresh}) {
       if(!a||!b)return '';
       const x=a.x+size(a).w,y=a.y+32,z=b.x,t=b.y+32;
       const bend=Math.max(60,Math.abs(z-x)/2);
-      const kind=b.kind==='location'?a.kind:'shot';
+      const kind=a.kind==='video'||b.kind==='video'?'video':
+        [a.kind,b.kind].includes('character')?'character':[a.kind,b.kind].includes('prop')?'prop':'shot';
       const active=[a.id,b.id].some(id=>id===state.highlight||state.selected.has(id));
       return `<path class="nc-edge-${kind} ${active?'is-highlighted':''}" d="M${x} ${y} C${x+bend} ${y} ${z-bend} ${t} ${z} ${t}"/>`;
     }).join('');
@@ -213,47 +214,64 @@ export function createNodeCanvas({toast,modal,refresh}) {
     if(value.type==='video'&&typeof value.url==='string'&&value.url.startsWith('/studio-api/'))return value.url;
     return Object.values(value).map(resultVideo).find(Boolean)||'';
   }
-  function jobMarkup(job){
-    const video=resultVideo(job?.result);
-    return `<small>${job?statusNames[job.status]||'':''} ${job?.queue_position?'第 '+job.queue_position+' 位':''}</small>${video?`<a class="ws-button" href="${esc(video)}" target="_blank" rel="noopener">查看成片</a>`:''}`;
+  function jobMarkup(job,node){
+    const video=resultVideo(job?.result)||resultVideo(state.jobs.find(item=>item.context?.node_shot_id===node?.id&&item.status==='done')?.result);
+    return `<small>${job?statusNames[job.status]||'':''} ${job?.queue_position?'第 '+job.queue_position+' 位':''}</small>${video?`<a class="ws-button" href="${esc(video)}" target="_blank" rel="noopener">查看成片</a>${node?.kind==='video'?`<button type="button" class="ws-button" data-nc-export="${esc(node.id)}">回填批量生成板</button><video class="nc-preview" src="${esc(video)}" controls preload="metadata"></video>`:''}`:''}`;
   }
   function paintJobs(){
     for(const target of workspace()?.querySelectorAll('[data-nc-job]')||[]){
-      const content=jobMarkup(jobFor(target.dataset.ncJob));
-      if(target.innerHTML!==content)target.innerHTML=content;
+      const job=jobFor(target.dataset.ncJob);
+      const key=[job?.id,job?.status,job?.queue_position,resultVideo(job?.result)].join('|');
+      if(target.dataset.rendered!==key){target.innerHTML=jobMarkup(job,byId(target.dataset.ncJob));target.dataset.rendered=key;}
     }
   }
   function renderNode(node,index) {
-    const id=esc(node.id), shot=node.kind==='shot';
+    const id=esc(node.id), video=node.kind==='video', shot=node.kind==='shot', generates=shot||video;
     const asset=node.image_id?state.assets.find(a=>a.id===node.image_id):null;
-    const {direct,all:connected}=incoming(node);
+    const direct=neighbors(node);
+    const upstream=video?direct.filter(n=>n.kind==='shot'):[];
     const status=jobFor(node.id);
-    const limited=connected.some(n=>n.kind!=='style'&&n.image_id);
-    const workflowOptions=state.workflows.filter(w=>Boolean(w.reference_required)===limited);
-    const workflow=workflowOptions.find(w=>w.id===node.workflow)||workflowOptions[0];
+    const related=materials(video?upstream[0]:node);
+    const limited=related.some(n=>n.image_id||neighbors(n).some(m=>m.kind==='image'&&m.image_id));
+    const options=state.workflows.filter(w=>Boolean(w.reference_required)===limited);
+    const workflow=options.find(w=>w.id===node.workflow)||options[0];
     const total=graphNodes().filter(n=>n.kind==='shot').slice(0,index).reduce((n,s)=>n+s.seconds,0);
     const time=String(Math.floor(total/60)).padStart(2,'0')+':'+String(total%60).padStart(2,'0');
-    const linked=direct.map(n=>`<button type="button" class="nc-chip" data-nc-unlink="${esc(n.id)}" title="断开连线，可重新拖到其他节点">${esc(n.name)} ${esc(n.version)} ×</button>`).join('');
-    return `<article class="nc-node ${shot?'nc-shot':''} ${state.selected.has(node.id)||state.highlight===node.id?'is-selected':''}" data-nc-node="${id}" style="left:${node.x}px;top:${node.y}px;width:${size(node).w}px">
-      <header data-nc-move><small>${types[node.kind]}${shot?' · '+time:''}</small><input data-nc-field="name" maxlength="120" aria-label="节点名称" value="${esc(node.name)}"><button type="button" data-nc-remove aria-label="移除节点">×</button></header>
-      ${shot?`<button class="nc-port in" type="button" data-nc-in="${id}" aria-label="连接到${esc(node.name)}"></button><textarea rows="3" data-nc-field="prompt" aria-label="镜头提示词" placeholder="输入镜头提示词，例如 @角色名">${esc(node.prompt)}</textarea><div class="nc-links">${linked||'<small>连入场景或素材，纯文生请明确选择工作流</small>'}</div>
-       <div class="nc-options"><select data-nc-field="workflow" aria-label="工作流"><option value="">自动选择</option>${workflowOptions.map(w=>`<option value="${esc(w.id)}" ${w.id===node.workflow?'selected':''}>${esc(w.id.replace(/^API-/,''))}</option>`).join('')}</select><input type="number" data-nc-field="seconds" aria-label="秒数" min="1" max="15" value="${node.seconds}"></div>
+    const linked=state.graph.edges.filter(e=>e.target===node.id||e.source===node.id).map(edge=>{
+      const out=edge.source===node.id, other=byId(out?edge.target:edge.source);
+      return other?`<button type="button" class="nc-chip" data-nc-unlink="${esc(other.id)}" data-direction="${out?'out':'in'}" title="断开这条连线">${out?'→':'←'} ${esc(other.name)} ×</button>`:'';
+    }).join('');
+    const ports=`<button class="nc-port in" type="button" data-nc-in="${id}" aria-label="连接到${esc(node.name)}"></button><button class="nc-port out ${state.source===node.id?'active':''}" type="button" data-nc-out="${id}" aria-label="从${esc(node.name)}连线"></button>`;
+    const bits=`<div class="nc-links">${linked||(video?'<small>连接一个镜头作为视频输入</small>':shot?'<small>连入场景或素材</small>':'')}</div>`;
+    const configured=generates?`
+       <div class="nc-options"><select data-nc-field="workflow" aria-label="工作流"><option value="">自动选择</option>${options.map(w=>`<option value="${esc(w.id)}" ${w.id===node.workflow?'selected':''}>${esc(w.title||w.id)}</option>`).join('')}</select><input type="number" data-nc-field="seconds" aria-label="秒数" min="1" max="15" value="${node.seconds}"></div>
        <details><summary>画幅和清晰度</summary><select data-nc-field="ratio" aria-label="画幅">${window.__LICHTV_RATIOS__.map(({key:k,label:v})=>`<option value="${k}" ${k===node.ratio?'selected':''}>${v}</option>`).join('')}</select> <select data-nc-field="quality" aria-label="清晰度"><option value="">默认</option>${(workflow?.video_qualities||[]).map(q=>`<option value="${q}" ${q===node.quality?'selected':''}>${({.4:'480p',.9:'720p',2:'1080p'})[q]}</option>`).join('')}</select></details>
-       <footer><label><input type="checkbox" data-nc-select ${state.selected.has(node.id)?'checked':''}> 批量</label><span data-nc-job="${id}">${jobMarkup(status)}</span><button type="button" class="ws-button ws-primary" data-nc-generate="${id}" ${state.busy?'disabled':''}>生成</button></footer>`:
-       `${node.kind==='location'?`<button class="nc-port in" type="button" data-nc-in="${id}" aria-label="连接到${esc(node.name)}"></button><div class="nc-links">${linked||'<small>角色 / 道具可连到此场景</small>'}</div>`:''}<button class="nc-port out ${state.source===node.id?'active':''}" type="button" data-nc-out="${id}" aria-label="从${esc(node.name)}连线"></button><div class="nc-thumb">${asset?`<img src="${esc(asset.url)}" alt="">`:node.kind==='style'?'<span>风格提示词</span>':'<span>缺参考图</span>'}</div><footer><input data-nc-field="version" maxlength="40" aria-label="素材版本" placeholder="版本" value="${esc(node.version)}">${node.kind!=='style'?'<button type="button" data-nc-choose>选图</button><label class="nc-upload">上传<input type="file" data-nc-upload accept="image/png,image/jpeg,image/webp" hidden></label>':''}</footer>`}
+       <footer><label><input type="checkbox" data-nc-select ${state.selected.has(node.id)?'checked':''}> 批量</label><button type="button" class="ws-button ws-primary" data-nc-generate="${id}" ${state.busy?'disabled':''}>${status?.status==='done'?'重新生成':'生成'}</button></footer>
+       <div data-nc-job="${id}">${jobMarkup(status,node)}</div>`:
+       `<div class="nc-thumb">${asset?`<img src="${esc(asset.url)}" alt="">`:node.kind==='style'?'<span>风格提示词</span>':'<span>缺参考图</span>'}</div><footer><input data-nc-field="version" maxlength="40" aria-label="素材版本" placeholder="版本" value="${esc(node.version)}">${node.kind!=='style'?'<button type="button" data-nc-choose>选图</button><label class="nc-upload">上传<input type="file" data-nc-upload accept="image/png,image/jpeg,image/webp" hidden></label>':''}</footer>`;
+    return `<article class="nc-node ${generates?'nc-shot':''} ${state.selected.has(node.id)||state.highlight===node.id?'is-selected':''}" data-nc-node="${id}" style="left:${node.x}px;top:${node.y}px;width:${size(node).w}px">
+      <header data-nc-move><small>${types[node.kind]}${shot?' · '+time:''}</small><input data-nc-field="name" maxlength="120" aria-label="节点名称" value="${esc(node.name)}"><button type="button" data-nc-remove aria-label="移除节点">×</button></header>
+      ${ports}${bits}${shot?`<textarea rows="3" data-nc-field="prompt" aria-label="镜头提示词" placeholder="输入镜头提示词，例如 @角色名">${esc(node.prompt)}</textarea>`:''}${configured}
     </article>`;
+  }
+  function exportVideo(node){
+    if(!state.projects.length){toast('请先创建一个批量生成板项目',true);return;}
+    modal('回填成片',`<label class="ws-label">目标批量生成板项目<select name="project">${state.projects.map(p=>`<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('')}</select></label><footer><button type="submit" class="ws-button ws-primary">回填成片</button></footer>`,async form=>{
+      await request(route(state.graph.id)+'/video/'+node.id+'/export',{source_project_id:form.elements.project.value});
+      toast('成片已回填到批量生成板项目');
+    });
   }
   function render() {
     const graph=state.graph;
     const nodes=graphNodes();
     const width=Math.max(1200,...nodes.map(n=>n.x+size(n).w+200));
     const height=Math.max(600,...nodes.map(n=>n.y+size(n).h+180));
-    return `<section class="nc-workspace"><header class="ws-heading"><div><h1>节点画布</h1><p>角色、道具可连到场景，再把场景连到镜头。</p></div></header>
+    return `<section class="nc-workspace"><header class="ws-heading"><div><h1>节点画布</h1><p>素材节点可双向连接。镜头连到视频节点后，可独立生成成片。</p></div></header>
       <div class="nc-toolbar"><button class="ws-button" data-nc-action="fullscreen">${document.body.classList.contains('nc-is-fullscreen')?'退出全屏':'画布全屏'}</button><select data-nc-open aria-label="打开节点画布"><option value="">选择画布</option>${state.items.map(p=>`<option value="${esc(p.id)}" ${p.id===graph?.id?'selected':''}>${esc(p.title)}</option>`).join('')}</select><button class="ws-button ws-primary" data-nc-action="new">新建画布</button><button class="ws-button" data-nc-action="import">导入批量生成板</button>${graph?`<input data-nc-title maxlength="120" aria-label="画布名称" value="${esc(graph.title)}"><button class="ws-button" data-nc-action="save">保存</button><span class="nc-status" role="status">${esc(state.status)}</span>`:''}</div>
-      ${graph?`<div class="nc-toolbar"><button class="ws-button" data-nc-action="shot">＋ 镜头</button>${['character','location','prop','image'].map(k=>`<button class="ws-button" data-nc-action="${k}">＋ ${types[k]}</button>`).join('')}<button class="ws-button" data-nc-action="zoom-out" aria-label="缩小">−</button><output>${Math.round(state.zoom*100)}%</output><button class="ws-button" data-nc-action="zoom-in" aria-label="放大">＋</button><button class="ws-button" data-nc-action="pan" aria-pressed="${state.panning}">${state.panning?'切到框选':'切到平移'}</button><button class="ws-button ws-primary" data-nc-action="batch" ${state.selected.size&&!state.busy?'':'disabled'}>生成选中镜头</button></div>
+      ${graph?`<div class="nc-toolbar"><button class="ws-button" data-nc-action="shot">＋ 镜头</button>${['character','location','prop','image','video'].map(k=>`<button class="ws-button" data-nc-action="${k}">＋ ${types[k]}</button>`).join('')}<button class="ws-button" data-nc-action="zoom-out" aria-label="缩小">−</button><output>${Math.round(state.zoom*100)}%</output><button class="ws-button" data-nc-action="zoom-in" aria-label="放大">＋</button><button class="ws-button" data-nc-action="pan" aria-pressed="${state.panning}">${state.panning?'切到框选':'切到平移'}</button><button class="ws-button ws-primary" data-nc-action="batch" ${state.selected.size&&!state.busy?'':'disabled'}>生成选中镜头</button></div>
       <div class="nc-layout ${state.libraryHidden?'nc-library-hidden':''}"><aside class="nc-library"><button class="ws-button nc-library-toggle" data-nc-action="library" aria-expanded="${!state.libraryHidden}" title="${state.libraryHidden?'展开素材库':'收起素材库'}（Alt+M）">${state.libraryHidden?'素材库':'收起素材库'}</button><div class="nc-library-content" ${state.libraryHidden?'hidden':''}><input type="search" data-nc-search value="${esc(state.search)}" placeholder="查找人物、场景、道具"><div class="nc-palette">${assetEntries().map(a=>`<button type="button" draggable="true" ${a.name.toLowerCase().includes(state.search)?'':'hidden'} data-nc-palette="${esc(JSON.stringify(a))}"><small>${types[a.kind]}</small> ${esc(a.name)} ${esc(a.version)}</button>`).join('')}</div><h2>风格</h2><div class="nc-palette">${state.styles.map(s=>`<button type="button" draggable="true" data-nc-palette="${esc(JSON.stringify({id:s.id,kind:'style',name:s.name}))}">${esc(s.name)}</button>`).join('')}</div></div></aside>
       <div class="nc-viewport ${state.panning?'is-panning':''}" tabindex="0" aria-label="可缩放节点画布"><div class="nc-scaler" style="width:${width*state.zoom}px;height:${height*state.zoom}px"><div class="nc-world" style="width:${width}px;height:${height}px;transform:scale(${state.zoom})"><svg class="nc-edges" width="${width}" height="${height}" aria-hidden="true">${edges()}</svg>${nodes.map(n=>renderNode(n,nodes.filter(s=>s.kind==='shot').indexOf(n))).join('')}</div></div></div></div>
-      <footer class="nc-stats">素材 ${nodes.filter(n=>n.kind!=='shot').length} · 分镜 ${nodes.filter(n=>n.kind==='shot').length} · 连线 ${graph.edges.length} · 缺图 ${nodes.filter(n=>!['shot','style'].includes(n.kind)&&!n.image_id&&graph.edges.some(e=>e.source===n.id||e.target===n.id)).length} · 未使用 ${nodes.filter(n=>n.kind!=='shot'&&!graph.edges.some(e=>e.source===n.id)).length} · 选中 ${state.selected.size} <small>· 角色→场景 / 道具→场景 / 素材→镜头</small><button class="ws-button" data-nc-action="restore-view">恢复上一次视图</button></footer>`:'<p class="ws-helper">先新建画布，或导入批量生成板的镜头和素材。</p>'}</section>`;
+      <footer class="nc-stats">素材 ${nodes.filter(n=>!['shot','video'].includes(n.kind)).length} · 视频 ${nodes.filter(n=>n.kind==='video').length} · 分镜 ${nodes.filter(n=>n.kind==='shot').length} · 连线 ${graph.edges.length} · 缺图 ${nodes.filter(n=>!['shot','style','video'].includes(n.kind)&&!n.image_id&&graph.edges.some(e=>e.source===n.id||e.target===n.id)).length} · 未使用 ${nodes.filter(n=>n.kind!=='shot'&&!graph.edges.some(e=>e.source===n.id)).length} · 选中 ${state.selected.size} <small>· 角色↔场景 / 素材↔镜头 / 镜头→视频</small><button class="ws-button" data-nc-action="restore-view">恢复上一次视图</button></footer>`:'<p class="ws-helper">先新建画布，或导入批量生成板的镜头和素材。</p>'}</section>`;
   }
   function point(event) {
     const r=viewport().querySelector('.nc-world').getBoundingClientRect();
@@ -287,8 +305,10 @@ export function createNodeCanvas({toast,modal,refresh}) {
     else if(part.dataset.ncOut){state.source=part.dataset.ncOut;rerender();}
     else if(part.dataset.ncIn&&state.source)addEdge(state.source,part.dataset.ncIn);
     else if(part.dataset.ncGenerate)generate([part.dataset.ncGenerate]);
+    else if(node&&part.dataset.ncExport)exportVideo(node);
     else if(node&&part.hasAttribute('data-nc-choose'))chooseImage(node);
-    else if(node&&part.dataset.ncUnlink){state.graph.edges=state.graph.edges.filter(e=>e.source!==part.dataset.ncUnlink||e.target!==node.id);changed();rerender();}
+    else if(node&&part.dataset.ncUnlink){const pair=part.dataset.direction==='out'?[node.id,part.dataset.ncUnlink]:[part.dataset.ncUnlink,node.id];
+      state.graph.edges=state.graph.edges.filter(e=>e.source!==pair[0]||e.target!==pair[1]);changed();rerender();}
     else if(node&&part.hasAttribute('data-nc-remove')&&confirm('移除此节点及其连线？')){
       state.graph.edges=state.graph.edges.filter(e=>e.source!==node.id&&e.target!==node.id);
       state.graph.nodes=graphNodes().filter(n=>n.id!==node.id);state.selected.delete(node.id);changed();rerender();
@@ -344,7 +364,7 @@ export function createNodeCanvas({toast,modal,refresh}) {
   document.addEventListener('pointerdown',event=>{
     const board=event.target.closest('.nc-viewport');
     if(!board||event.button!==0)return;
-    const port=event.target.closest('[data-nc-out]');
+    const port=event.target.closest('[data-nc-out],[data-nc-in]');
     const card=event.target.closest('[data-nc-node]');
     if(!port&&(event.target.closest('input,button,textarea,select,label,details')||card&&!event.target.closest('[data-nc-move]')))return;
     const start=point(event), originX=board.scrollLeft,originY=board.scrollTop;
@@ -360,7 +380,7 @@ export function createNodeCanvas({toast,modal,refresh}) {
       if(!moved&&Math.abs(e.clientX-event.clientX)+Math.abs(e.clientY-event.clientY)<5)return;
       moved=true;
       if(port){
-        const x=node.x+size(node).w,y=node.y+32;
+        const x=node.x+(port.dataset.ncOut?size(node).w:0),y=node.y+32;
         const linkDrag=`<path class="nc-ghost" d="M${x} ${y} L${now.x} ${now.y}"/>`;
         world.querySelector('svg').innerHTML=edges()+linkDrag;
       } else if(node){
@@ -382,12 +402,20 @@ export function createNodeCanvas({toast,modal,refresh}) {
         if(card&&!port){state.highlight=node.id;world.querySelector('svg').innerHTML=edges();}
         return;
       }
-      if(port){const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-nc-node]');addEdge(node.id,target?.dataset.ncNode);world.querySelector('svg').innerHTML=edges();return;}
+      if(port){
+        const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-nc-node]');
+        if(target&&e.type==='pointerup'){
+          const other=target.dataset.ncNode;
+          if(port.dataset.ncOut)addEdge(node.id,other);else addEdge(other,node.id);
+        }
+        world.querySelector('svg').innerHTML=edges();
+        return;
+      }
       if(node){changed();rerender();return;}
       if(pan){rememberView();return;}
       const now=point(e), left=Math.min(start.x,now.x),top=Math.min(start.y,now.y),right=Math.max(start.x,now.x),bottom=Math.max(start.y,now.y);
       if(!e.shiftKey)state.selected.clear();
-      for(const shot of graphNodes())if(shot.kind==='shot'&&shot.x<=right&&shot.x+size(shot).w>=left&&shot.y<=bottom&&shot.y+size(shot).h>=top)state.selected.add(shot.id);
+      for(const shot of graphNodes())if(['shot','video'].includes(shot.kind)&&shot.x<=right&&shot.x+size(shot).w>=left&&shot.y<=bottom&&shot.y+size(shot).h>=top)state.selected.add(shot.id);
       rerender();
     }
     document.addEventListener('pointermove',move);document.addEventListener('pointerup',end);document.addEventListener('pointercancel',end);
@@ -397,7 +425,7 @@ export function createNodeCanvas({toast,modal,refresh}) {
     const id=state.graph.id;
     try {
       const graph=await request(route(id));
-      if(state.active&&state.graph.id===id&&!state.dirty&&!writing&&!dragging&&!document.activeElement?.closest('.nc-workspace')&&!document.querySelector('dialog[open]')&&JSON.stringify(graph.jobs.map(j=>[j.id,j.status,j.result,j.error,j.queue_position]))!==JSON.stringify(state.jobs.map(j=>[j.id,j.status,j.result,j.error,j.queue_position]))){
+      if(state.active&&state.graph.id===id&&!state.dirty&&!writing&&!dragging&&!document.activeElement?.closest('.nc-workspace video')&&!document.querySelector('dialog[open]')&&JSON.stringify(graph.jobs.map(j=>[j.id,j.status,j.result,j.error,j.queue_position]))!==JSON.stringify(state.jobs.map(j=>[j.id,j.status,j.result,j.error,j.queue_position]))){
         state.jobs=graph.jobs;paintJobs();
       }
     } catch {}

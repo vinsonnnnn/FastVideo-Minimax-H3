@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 class Node(BaseModel):
     id: str = Field(min_length=1, max_length=90)
-    kind: Literal['character', 'location', 'prop', 'image', 'style', 'shot']
+    kind: Literal['character', 'location', 'prop', 'image', 'style', 'shot', 'video']
     name: str = Field(min_length=1, max_length=120)
     version: str = Field(default='', max_length=40)
     image_id: str | None = Field(default=None, max_length=80)
@@ -48,22 +48,45 @@ class Generate(BaseModel):
     revision: int
 
 
+MATERIAL_RELATIONS = {
+    frozenset(pair) for pair in (('character','location'), ('prop','location'), ('image','character'),
+                                 ('image','location'), ('image','prop'), ('style','location'))
+}
+EDITOR_RELATIONS = MATERIAL_RELATIONS | {
+    frozenset((kind,'shot')) for kind in ('location','prop','image','style','video')
+}
+
+
 def valid_edge(source, target):
-    if source.id == target.id:
-        return False
-    return (source.kind != 'shot' and target.kind == 'shot'
-            or source.kind in ('character', 'prop') and target.kind == 'location')
+    return source.id!=target.id and frozenset((source.kind,target.kind)) in EDITOR_RELATIONS
+
+
+def neighbors(nodes, edges, identifier):
+    return list({node.id:node for e in edges if identifier in (e.source,e.target)
+                 for node in (nodes[e.target if e.source==identifier else e.source],)}.values())
 
 
 def shot_materials(nodes, edges, shot):
-    direct = [nodes[e.source] for e in edges if e.target == shot.id]
+    direct = [node for node in neighbors(nodes,edges,shot.id) if node.kind!='video']
     materials = {node.id:node for node in direct}
     for scene in direct:
         if scene.kind == 'location':
-            for edge in edges:
-                if edge.target == scene.id:
-                    materials.setdefault(edge.source, nodes[edge.source])
+            for node in neighbors(nodes,edges,scene.id):
+                if node.kind in ('character','prop','image','style'):
+                    materials.setdefault(node.id,node)
     return list(materials.values())
+
+
+def result_video(value):
+    if isinstance(value,dict):
+        if value.get('type')=='video' and str(value.get('url','')).startswith('/studio-api/accounts/media/'):
+            return value['url']
+        values=value.values()
+    elif isinstance(value,list):
+        values=value
+    else:
+        return None
+    return next((result for item in values if (result:=result_video(item))),None)
 
 
 def install(app, accounts, runtime, user):
@@ -103,7 +126,7 @@ def install(app, accounts, runtime, user):
                 key = asset['id'] if asset else (image.get('path') or image.get('id') or secrets.token_hex(8))
                 if key not in materials:
                     details = auto.get(image.get('id'), {})
-                    materials[key] = Node(id='asset-'+secrets.token_hex(8),kind=details.get('kind','image'),
+                    materials[key] = Node(id='asset-'+secrets.token_hex(8),kind='image',
                                           name=(details.get('name') or image.get('name') or '待补参考图')[:120],
                                           image_id=asset['id'] if asset else None,x=24,y=24+155*len(materials))
                 material = materials[key]
@@ -143,12 +166,17 @@ def install(app, accounts, runtime, user):
     @app.put('/node-canvas/{identifier}')
     def save(identifier: str, body: Graph, request: Request):
         owner=user(request)['id']
-        row(owner, identifier)
+        stored=Graph.model_validate_json(row(owner,identifier)['payload'])
         nodes={n.id:n for n in body.nodes}
+        previous={n.id:n.kind for n in stored.nodes}
+        legacy={(e.source,e.target) for e in stored.edges
+                if previous[e.source]=='character' and previous[e.target]=='shot'}
         pairs={(e.source,e.target) for e in body.edges}
-        if len(nodes)!=len(body.nodes) or len(pairs)!=len(body.edges) or any(
-                a not in nodes or b not in nodes or not valid_edge(nodes[a], nodes[b]) for a,b in pairs):
-            raise HTTPException(422,'连线须从素材指向镜头，或从角色、道具指向场景。请检查重复连线')
+        def legal(a,b):
+            return a in nodes and b in nodes and (valid_edge(nodes[a],nodes[b])
+                or (a,b) in legacy and nodes[a].kind=='character' and nodes[b].kind=='shot')
+        if len(nodes)!=len(body.nodes) or len(pairs)!=len(body.edges) or any(not legal(a,b) for a,b in pairs):
+            raise HTTPException(422,'可双向连接兼容节点。角色请先连场景，视频须连镜头，请检查重复或自连。')
         for image_id in {n.image_id for n in body.nodes if n.image_id}:
             canvas.asset(owner,image_id)
         for style_id in {n.style_id for n in body.nodes if n.style_id}:
@@ -171,38 +199,49 @@ def install(app, accounts, runtime, user):
         graph=Graph.model_validate_json(data['payload'])
         nodes={n.id:n for n in graph.nodes}
         plans=[w for w in runtime.catalog if w.get('duration_key')]
-        if len(set(body.shots))!=len(body.shots) or any(s not in nodes or nodes[s].kind!='shot' for s in body.shots):
-            raise HTTPException(422,'请勾选当前画布上的镜头')
+        if len(set(body.shots))!=len(body.shots) or any(s not in nodes or nodes[s].kind not in ('shot','video') for s in body.shots):
+            raise HTTPException(422,'请勾选当前画布上的镜头或视频')
         prepared,errors=[],[]
         for shot_id in body.shots:
             try:
-                shot=nodes[shot_id]
+                output=nodes[shot_id]
+                if output.kind=='video':
+                    sources=[n for n in neighbors(nodes,graph.edges,output.id) if n.kind=='shot']
+                    if len(sources)!=1:
+                        raise HTTPException(422,'视频节点需要连接一个镜头')
+                    shot=sources[0]
+                else:
+                    shot=output
                 prompt=shot.prompt.strip()
                 if not prompt:
                     raise HTTPException(422,'请填写镜头提示词')
-                scenes=[nodes[edge.source].name for edge in graph.edges if edge.target==shot_id and nodes[edge.source].kind=='location']
+                scenes=[node.name for node in neighbors(nodes,graph.edges,shot.id) if node.kind=='location']
                 if len(scenes)>1:
                     raise HTTPException(422,'镜头连接了多个场景（'+'、'.join(scenes)+'），请保留本镜头所属场景')
                 materials=shot_materials(nodes, graph.edges, shot)
-                if not materials and not shot.workflow:
+                if not materials and not (output.workflow or shot.workflow):
                     raise HTTPException(422,'没有关联场景或素材。请连线，或明确选择一个文生视频工作流')
                 # @提及用于把节点名称对齐到已连线图槽，不会绕过显式断线。
                 images=[]
+                refs={}
                 for material in materials:
                     if material.kind=='style':
                         if material.style_id:
                             style=app.state.creative_library.style(owner,material.style_id)
                             prompt+='\nVisual style: '+style['prompt']
                         continue
-                    if not material.image_id:
+                    related=[n.image_id for n in neighbors(nodes,graph.edges,material.id) if n.kind=='image' and n.image_id]
+                    image_id=material.image_id or next(iter(dict.fromkeys(related)),None)
+                    if not image_id:
                         raise HTTPException(422,f'{material.name} 缺少参考图')
-                    if material.image_id not in images:
-                        images.append(material.image_id)
+                    refs[material.id]=image_id
+                    if image_id not in images:
+                        images.append(image_id)
                 naming={}
                 for material in materials:
-                    if not material.image_id or material.image_id not in images:
+                    if material.id not in refs:
                         continue
-                    value=f'<Picture {images.index(material.image_id)+1}>'
+                    value=f'<Picture {images.index(refs[material.id])+1}>'
                     if material.version:
                         naming[f'{material.name}:{material.version}']=value
                     if sum(other.name==material.name for other in materials)==1:
@@ -216,7 +255,7 @@ def install(app, accounts, runtime, user):
                     raise HTTPException(422,f'素材「{name or remaining[0]}」未连入当前镜头，或有同名节点。请连线或注明版本')
                 if len(images)>9:
                     raise HTTPException(422,'每个镜头最多可连 9 张不同参考图')
-                selected=next((plan for plan in plans if plan['id']==shot.workflow),None)
+                selected=next((plan for plan in plans if plan['id']==(output.workflow or shot.workflow)),None)
                 if selected and bool(selected.get('reference_required'))!=bool(images):
                     raise HTTPException(422,'所选工作流与当前参考图不匹配，请调整连线或切换工作流')
                 options=[p for p in plans if bool(p.get('reference_required'))==bool(images)]
@@ -224,9 +263,10 @@ def install(app, accounts, runtime, user):
                 if not plan:
                     raise HTTPException(422,'当前参考图设置没有可用的工作流')
                 idem=body.request_id+'-'+shot_id
-                ratio=shot.ratio if shot.ratio in VIDEO_RATIOS else next(iter(VIDEO_RATIOS))
-                quality=shot.quality if shot.quality in video_qualities(plan) else None
-                generation=Generation(workflow_id=plan['id'],prompt=prompt,seconds=shot.seconds,images=images,
+                chosen_ratio=output.ratio or shot.ratio
+                ratio=chosen_ratio if chosen_ratio in VIDEO_RATIOS else next(iter(VIDEO_RATIOS))
+                quality=output.quality if output.quality in video_qualities(plan) else None
+                generation=Generation(workflow_id=plan['id'],prompt=prompt,seconds=output.seconds,images=images,
                                       aspect_ratio=ratio,megapixels=quality,idempotency_key=secrets_key(idem))
                 payload,seconds=runtime.prepare(generation,account)
                 prepared.append((generation, shot_id, payload, seconds))
@@ -238,6 +278,54 @@ def install(app, accounts, runtime, user):
                                     payload, seconds) for generation,shot_id,payload,seconds in prepared]
         runtime.wake.set()
         return {'jobs':jobs,'errors':[]}
+
+
+    @app.post('/node-canvas/{identifier}/video/{node_id}/export')
+    def export_video(identifier: str,node_id: str,body: CreateGraph,request: Request):
+        owner=user(request)['id']
+        stored=Graph.model_validate_json(row(owner,identifier)['payload'])
+        if not any(node.id==node_id and node.kind=='video' for node in stored.nodes):
+            raise HTTPException(404,'视频节点不存在')
+        if not body.source_project_id:
+            raise HTTPException(422,'请选择批量生成板项目')
+        with accounts.transaction() as db:
+            job=db.execute("""SELECT id,context_json,result,input_json FROM jobs WHERE user_id=? AND status='done'
+                AND json_extract(context_json,'$.node_graph_id')=? AND json_extract(context_json,'$.node_shot_id')=?
+                ORDER BY created_at DESC LIMIT 1""",(owner,identifier,node_id)).fetchone()
+            if not job or not (output:=result_video(json.loads(job['result'] or '{}'))):
+                raise HTTPException(422,'请先完成视频生成')
+            context=json.loads(job['context_json'] or '{}')
+            if context.get('project_id') and context['project_id']!=body.source_project_id:
+                raise HTTPException(409,'此成片已回填到另一个批量生成板项目')
+            state=db.execute("SELECT payload FROM canvas_files WHERE user_id=? AND name='canvas'",(owner,)).fetchone()
+            data=json.loads(state['payload']) if state else {'projects':[]}
+            project=next((item for item in data['projects'] if item['id']==body.source_project_id),None)
+            if not project:
+                raise HTTPException(404,'批量生成板项目不存在')
+            shot_id='from_node_'+job['id']
+            if not any(node['id']==shot_id for node in project['nodes']):
+                if len(project['nodes'])>=500:
+                    raise HTTPException(422,'批量生成板项目已达镜头数量上限')
+                inputs=json.loads(job['input_json'] or '{}')
+                refs=[]
+                for image_id in inputs.get('images',[]):
+                    asset=db.execute('SELECT id,name FROM canvas_assets WHERE user_id=? AND id=?',(owner,image_id)).fetchone()
+                    if asset:
+                        refs.append({'id':asset['id'],'name':asset['name'],
+                                     'path':'/studio-api/canvas/assets/'+asset['id']+'/content'})
+                index=len(project['nodes'])
+                project['nodes'].append({'id':shot_id,'type':'api','folderName':str(index+1),
+                    'title':'节点画布成片','prompt':inputs.get('prompt',''),'imported_video_url':output,
+                    'status':'idle','x':40+(index%2)*1220,'y':40+(index//2)*800,
+                    'images':(refs+[None]*9)[:9],'audios':[None]*3,'videos':[None],
+                    'api':{'workflowId':inputs.get('workflow_id'),'duration':inputs.get('seconds',5),
+                        'aspectRatio':inputs.get('aspect_ratio'),'megapixels':inputs.get('megapixels') or .4,'hostId':'host-self'}})
+                project['updatedAt']=int(time.time()*1000)
+                db.execute("UPDATE canvas_files SET payload=?,updated_at=? WHERE user_id=? AND name='canvas'",
+                           (json.dumps(data,ensure_ascii=False),time.time(),owner))
+            context.update(project_id=project['id'],scene_id=shot_id)
+            db.execute("UPDATE jobs SET context_json=? WHERE id=?",(json.dumps(context),job['id']))
+        return {'project_id':body.source_project_id,'scene_id':shot_id}
 
 
 def secrets_key(value):

@@ -69,9 +69,9 @@ const nodeCanvas=createNodeCanvas({toast,modal,refresh:()=>{if(state.view==='nod
 const memberViews = new Set(['wallet','video-create','member-jobs','members-admin']);
 const membership = createMembership({toast,modal,refresh:()=>{if(state.view!=='native')renderSurface();},openView:view=>setView(view)});
 const assets=createStudioAssets({toast,refresh:()=>{if(state.view==='assets')renderSurface();},openView:()=>setView('assets'),openCanvas:id=>canvas('open',{id})});
-window.lichtvOptimizeText=async(body,onProgress)=>{
+window.lichtvOptimizeText=async(body,onProgress,submitPath='/studio-api/canvas/text/jobs')=>{
   const read=async(path,init)=>{
-    const response=await fetch('/studio-api/canvas/text/jobs'+path,init);
+    const response=await fetch(path?'/studio-api/canvas/text/jobs'+path:submitPath,init);
     const data=await response.json();
     if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'模型请求失败');
     return data;
@@ -87,6 +87,32 @@ window.lichtvOptimizeText=async(body,onProgress)=>{
   if(task.status!=='done')throw Error(task.error||'优化任务等待超时，原提示词已保留');
   return task.result;
 };
+window.lichtvPromptPresets={};
+async function reloadPromptSkills(){
+  const config=await getJSON('/studio-api/prompt-skills');
+  window.lichtvPromptPresets=config.items;
+  for(const button of document.querySelectorAll('.lc-video-custom-skill')){
+    button.disabled=!config.items.video;
+    button.title=config.items.video?.name||'未配置';
+  }
+  return config.items;
+}
+window.lichtvOpenPromptSkill=async medium=>{
+  const skills=await reloadPromptSkills(), current=skills[medium];
+  modal((medium==='image'?'图片':'视频')+'自定义 Skill',`<p class="ws-helper">输入为当前提示词，输出为可编辑的纯文本提示词。Skill 使用当前账号的文本模型配置。</p>
+  <label class="ws-label">名称<input name="name" required maxlength="100" value="${escapeHTML(current?.name||'')}"></label>
+  <label class="ws-label">说明<input name="description" maxlength="500" value="${escapeHTML(current?.description||'')}"></label>
+  <label class="ws-label">优化指令<textarea name="instructions" required rows="5" maxlength="3000">${escapeHTML(current?.instructions||'')}</textarea></label>
+  <footer><button type="submit" class="ws-button ws-primary">保存 Skill</button></footer>`,async form=>{
+    const response=await fetch('/studio-api/prompt-skills/'+medium,{method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+    const data=await response.json();if(!response.ok)throw Error(data.detail||'保存失败');
+    await reloadPromptSkills();workspace.refreshSkills();
+    toast('自定义 Skill 已保存');
+  });
+};
+window.lichtvRunPromptSkill=(medium,body,onProgress)=>window.lichtvOptimizeText(body,onProgress,'/studio-api/prompt-skills/'+medium+'/jobs');
+window.lichtvPromptError=message=>toast(message,true);
 const productionViews=new Set(['asset-plan','storyboard','video-render']);
 const production=createProduction({toast,modal,refresh:()=>{if(productionViews.has(state.view))renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openExport:id=>workspace.exportProject(id),textModels:()=>workspace.modelDialog('text'),imageModels:()=>workspace.modelDialog('image')});
 const directorViews=new Set(['visual-style','production-run','software-admin']);
@@ -157,6 +183,7 @@ function setView(view, nativePage) {
 async function navigate(page, subPage) {
   if(!membership.requireLogin())return;
   if(!nativePages.has(page))throw Error("此工具已从工作台下架");
+  if(page==='zealman-h3canvas')await reloadPromptSkills().catch(()=>{});
   state.requested=page;
   setView("native",page);
   await waitFor(()=>window.__LIANCHENG_NAV_READY__);
@@ -457,7 +484,7 @@ async function start() {
   const nav=(label,symbol,attrs)=>`<button class="st-nav-button" ${attrs}>${icon(symbol)}<span>${label}</span></button>`;
   sidebar.innerHTML=`<button class="st-brand" data-view="home" aria-label="LichTV 首页"><span class="st-brand-mark">Lich</span><strong>LichTV<span>AI STUDIO</span></strong></button>
   <button class="st-rail-toggle" data-action="collapse-rail" aria-label="切换导航" type="button">收起导航</button><nav><input id="st-nav-search" type="search" placeholder="查找功能…" aria-label="搜索导航">
-  ${nav('首页','home','data-view="home"')}${nav('项目','folder','data-view="projects"')}${nav('批量生成板','canvas','data-action="canvas" data-page-nav="zealman-h3canvas"')}${nav('节点画布','layers','data-view="node-canvas"')}${nav('短剧工厂','layers','data-view="lab"')}${nav('视觉资产库','image','data-flow="asset-plan"')}
+  ${nav('首页','home','data-view="home"')}${nav('项目','folder','data-view="projects"')}${nav('批量生成板','canvas','data-action="canvas" data-page-nav="zealman-h3canvas"')}${nav('节点画布','layers','data-view="node-canvas"')}${nav('短剧工厂','layers','data-view="lab"')}${nav('视觉资产库','image','data-flow="asset-plan"')}${nav('独立生图','image','data-view="images" title="独立生图"')}
   ${nav('一键创作','sparkle','data-flow="production-run"')}
   <details class="st-nav-more" id="st-production-steps"><summary>制作流程</summary>${productionSteps.map(([view,label,symbol])=>nav(label,symbol,`data-flow="${view}"`)).join('')}</details>
   <details class="st-nav-more"><summary>更多工具</summary>${nav('任务列表','clock','data-view="member-jobs"')}${nav('视频生成','video','data-view="video-create"')}${nav('API 接入','layers','data-view="developer"')}${nav('使用指南','help','data-page="basic-tutorial"')}</details>

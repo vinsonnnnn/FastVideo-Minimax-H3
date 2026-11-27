@@ -468,6 +468,12 @@ class Fleet:
                 number, field = key.rsplit(':', 1)
                 target[number]['inputs'][field] = first
                 config.setdefault('formValues', {})[key] = first
+        if size:=payload.get('_lichtv_delivery_size'):
+            from studio_asset_pipeline import apply_delivery_size, delivery_sinks
+            sinks=delivery_sinks(plan)
+            if not sinks:
+                raise HTTPException(422,'来源节点无法应用交付尺寸')
+            apply_delivery_size(target,sinks,*size)
         return {'workflow_id': plan.get('submit_workflow_id', plan['id']), 'workflow_template': target,
                 'input_values': values, 'source': 'api', 'client_id': payload['client_id']}
 

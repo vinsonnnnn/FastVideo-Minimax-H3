@@ -4,7 +4,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const state = {novels:[],scripts:[],providers:[],defaults:{},workflows:[],novel:null,script:null,
     exportProjectId:'',exportProjectTitle:'',imageMode:'local',workflow:null,workflowConfig:null,imagePrompt:'',imageRefs:[],uploadingRefs:false,imageURL:sessionStorage.getItem('lichtv-last-image')||'',
-    apiImageCount:1,imageResults:[],selectedVideos:[],videos:[],manualVideos:[],videoURL:'',busy:'',imageStatus:'',draft:null,providerId:null,model:null,imageRatio:'16:9',imageQuality:'0.4',draftTitle:'LichTV短剧',draftRoot:localStorage.getItem('lichtv-draft-root')||'C:\\Users\\Administrator\\AppData\\Local\\JianyingPro\\User Data\\Projects\\com.lveditor.draft',draftRatio:'portrait',view:'home'};
+    apiImageCount:1,imageResults:[],imageStyles:[],imageStyle:'',imageStyleReady:false,appliedStyle:'',skillBusy:false,originalPrompt:null,selectedVideos:[],videos:[],manualVideos:[],videoURL:'',busy:'',imageStatus:'',draft:null,providerId:null,model:null,imageRatio:'16:9',imageQuality:'0.4',draftTitle:'LichTV短剧',draftRoot:localStorage.getItem('lichtv-draft-root')||'C:\\Users\\Administrator\\AppData\\Local\\JianyingPro\\User Data\\Projects\\com.lveditor.draft',draftRatio:'portrait',view:'home'};
   const service = '/studio-api';
   async function request(path, options={}) {
     const response = await fetch(service + path, {cache:'no-store',...options});
@@ -19,15 +19,25 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   const ratios = {'16:9':'16:9 (Widescreen)','9:16':'9:16 (Portrait Widescreen)','1:1':'1:1 (Square)'};
   const taskBoard = createImageTasks({request,json,modal,toast,edit:restoreImageJob});
   let imageTimer;
+  function availableMatrix(){
+    const rows=state.workflow?.size_matrix||[];
+    const short=ratio=>ratio.split(' ')[0];
+    return rows.map(r=>({...r,ratio:short(r.aspect_ratio)}));
+  }
   function allowedRatios(){
-    return state.imageMode==='api'?Object.keys(tabs):(state.workflow?.aspect_ratios||[]).map(value=>value.split(' ')[0]);
+    return state.imageMode==='api'?Object.keys(tabs):[...new Set(availableMatrix().map(r=>r.ratio))];
   }
   function allowedQualities(){
-    return state.imageMode==='api'?[]:(state.workflow?.qualities||[]).map(String);
+    return state.imageMode==='api'?[]:[...new Set(availableMatrix().filter(r=>r.ratio===state.imageRatio).map(r=>String(r.megapixels)))];
+  }
+  function sizeLabel(value){
+    const size=availableMatrix().find(row=>row.ratio===state.imageRatio&&String(row.megapixels)===value);
+    return size?.width?`${value} MP · ${size.width} × ${size.height}`:`${value} MP`;
   }
   function fitOptions(){
-    const options=allowedRatios(), sizes=allowedQualities();
+    const options=allowedRatios();
     if(!options.includes(state.imageRatio))state.imageRatio=options[0]||'';
+    const sizes=allowedQualities();
     if(!sizes.includes(state.imageQuality))state.imageQuality=sizes[0]||'';
   }
   function preference(save=false){
@@ -147,6 +157,68 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   function alternativeSize(current){
     return state.workflows.find(w=>w.id!==current?.id&&!w.reference_required&&(w.aspect_ratios?.length||0)>=8&&w.qualities?.length);
   }
+  async function loadImageStyles(){
+    const data=await request('/production/styles');
+    state.imageStyles=data.items;
+    if(!state.imageStyleReady){
+      state.imageStyleReady=true;
+      state.imageStyle=data.preferences?.style_recent?.find(id=>state.imageStyles.some(style=>style.id===id))||'';
+    }
+  }
+  function matchStyle(){
+    if(!state.imageStyle||state.imageMode!=='local'||state.workflow?.style_support||!state.workflows.length)return;
+    const hasRef=state.imageRefs.some(Boolean);
+    const choice=state.workflows.find(w=>w.style_support&&w.id.startsWith(hasRef?'API-B20':'API-B18'))||
+      state.workflows.find(w=>w.style_support&&w.reference_required===hasRef);
+    if(!choice)throw Error('没有可接收该风格提示词的工作流');
+    state.workflow=choice;fitOptions();
+    toast('已匹配 '+(choice.title||choice.id)+'，原提示词已保留');
+  }
+  function selectImageStyle(identifier){
+    const prior=state.imageStyle;
+    state.imageStyle=identifier;
+    try{matchStyle();}catch(error){state.imageStyle=prior;throw error;}
+    finally{refresh();}
+  }
+  function imageStylePicker(){
+    const dialog=modal('选择生图风格',`<div class="ws-inline-fields"><input name="search" type="search" placeholder="搜索名称或风格特征"><select name="category" aria-label="分类"><option value="">全部分类</option>${[...new Set(state.imageStyles.map(s=>s.category))].map(name=>`<option>${esc(name)}</option>`).join('')}</select>
+      <button type="button" class="ws-button" data-new-image-style>新建我的风格</button></div><div data-image-style-tiles class="dc-styles"></div>`);
+    const form=dialog.querySelector('form');
+    const tiles=form.querySelector('[data-image-style-tiles]');
+    const paint=()=>{
+      const query=form.elements.search.value.toLowerCase();
+      tiles.innerHTML=state.imageStyles.filter(s=>(!form.elements.category.value||s.category===form.elements.category.value)&&
+        (s.name+' '+s.prompt).toLowerCase().includes(query)).map(s=>`<button type="button" class="dc-style dc-style-select-card" data-image-style="${esc(s.id)}"><img class="dc-style-cover" src="${esc(s.preview_url)}" alt="" loading="lazy"><span class="dc-style-caption"><strong>${esc(s.name)}</strong><small>${esc(s.prompt)}</small></span></button>`).join('');
+    };
+    form.elements.search.addEventListener('input',paint);
+    form.elements.category.addEventListener('change',paint);
+    dialog.addEventListener('click',event=>{
+      const option=event.target.closest('[data-image-style]');
+      if(option){try{selectImageStyle(option.dataset.imageStyle);dialog.close();}catch(error){toast(error.message);}}
+      if(event.target.closest('[data-new-image-style]')){
+        dialog.close();
+        modal('新建我的风格',`<label class="ws-label">名称<input name="name" required maxlength="60"></label><label class="ws-label">风格特征<textarea name="prompt" rows="4" required maxlength="2000"></textarea></label><footer><button class="ws-button ws-primary" type="submit">保存风格</button></footer>`,async data=>{
+          const style=await request('/production/styles/custom',json('POST',Object.fromEntries(new FormData(data))));
+          await loadImageStyles();selectImageStyle(style.id);
+        });
+      }
+    });
+    paint();
+  }
+  async function optimizeImage(custom){
+    if(state.skillBusy)return;
+    const original=state.imagePrompt;
+    if(!original.trim())throw Error('请先填写画面描述');
+    state.skillBusy=true;state.imageStatus='提交提示词优化…';refresh();
+    try{
+      const result=await window.lichtvRunPromptSkill('image',{prompt:original,style_id:state.imageStyle||null,custom},message=>{
+        const label=document.querySelector('.ws-generation-state');if(label)label.textContent=message;
+      });
+      if(state.imagePrompt===original){state.originalPrompt=original;state.imagePrompt=result.content;}
+      state.imageStatus='提示词优化完成';
+    }catch(error){state.imageStatus=error.message;throw error;}
+    finally{state.skillBusy=false;if(state.view==='images')refresh();}
+  }
   function imageView(){
     const current=state.workflow;
     const providers=state.providers.filter(p=>p.kind==='image');
@@ -157,14 +229,18 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       `<section class="ws-panel ws-image-studio"><div class="ws-image-toolbar"><div class="ws-segment"><button data-ws-action="image-local" class="${state.imageMode==='local'?'selected':''}">${icon('layers')}ComfyUI 工作流</button><button data-ws-action="image-api" class="${state.imageMode==='api'?'selected':''}">${icon('cloud')}API 生图</button></div><span class="ws-tag ${state.imageMode==='local'?'ws-green':''}">${state.imageMode==='local'?'本机工作流':provider?'已配置API分组':'尚未配置API'}</span></div>
       <div class="ws-image-grid"><aside class="ws-image-controls">${state.imageMode==='local'?`<label class="ws-label">选择生图工作流<select id="ws-image-workflow" ${state.uploadingRefs||state.busy==='image'?'disabled':''}>${workflowOptions(current)}</select></label><p class="ws-helper">图片任务进入 GPU 队列。生成后可在「我的图片素材」中复用。</p>`:
       `<label class="ws-label">API分组<select id="ws-image-provider"><option value="">请选择已配置分组</option>${providers.map(p=>`<option value="${p.id}" ${provider?.id===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><label class="ws-label">图像模型<select id="ws-image-model">${(provider?.models||[]).map(m=>`<option ${m===(state.model||selected?.model)?'selected':''}>${esc(m)}</option>`).join('')}</select></label>${providers.length?'':button('添加API分组','image-models','plus')}<label class="ws-label">出图数量<select id="ws-image-count">${[1,2,3,4].map(value=>`<option ${value===state.apiImageCount?'selected':''}>${value}</option>`).join('')}</select></label>`}
+      <div class="ws-inline-fields"><label class="ws-label">风格<select id="ws-image-style"><option value="">沿用工作流风格</option>${state.imageStyles.map(style=>`<option value="${esc(style.id)}" ${style.id===state.imageStyle?'selected':''}>${esc(style.name)}</option>`).join('')}</select></label>${button('浏览风格','image-style-picker','sparkle')}</div>
+      <div class="ws-image-task-actions">${button('Skill 优化','image-skill','sparkle',false,state.skillBusy?'disabled':'')}${button('自定义 Skill','image-custom-skill','sparkle',false,state.skillBusy||!window.lichtvPromptPresets?.image?'disabled title="未配置"':'')}${button('配置 Skill','image-skill-config','settings')}${state.originalPrompt!=null?button('恢复原描述','image-skill-undo','undo'):''}</div>
       <label class="ws-label">画面描述<textarea id="ws-image-prompt" rows="7" maxlength="${promptLimit()}" placeholder="${current?.supports_prompt===false&&state.imageMode==='local'?'固定工作流根据参考图出图':'描述人物、场景、构图与光线…'}" ${current?.supports_prompt===false&&state.imageMode==='local'?'disabled':''}>${esc(state.imagePrompt)}</textarea></label>
       <div class="ws-image-task-actions">${button('清空','image-clear','trash')}${button('撤销清空','image-undo','undo',false,state.previousImagePrompt?'':'disabled')}${button('历史和示例','image-prompts','book')}<small id="ws-image-char-count">${state.imagePrompt.length} / ${promptLimit()}</small></div>
-      <div class="ws-inline-fields"><label class="ws-label">画幅<select id="ws-image-ratio" ${allowedRatios().length?'':'disabled'}>${state.imageRatio?'':'<option value="">工作流默认</option>'}${Object.entries(tabs).filter(([value])=>allowedRatios().includes(value)).map(([value,label])=>`<option value="${value}" ${state.imageRatio===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="ws-label">基础尺寸<select id="ws-image-quality" ${allowedQualities().length?'':'disabled'}>${state.imageQuality?'':'<option value="">模型默认</option>'}${allowedQualities().map(value=>`<option value="${value}" ${state.imageQuality===value?'selected':''}>${value} MP</option>`).join('')}</select></label></div>
+      <div class="ws-inline-fields"><label class="ws-label">${current?.size_mode==='delivery'&&state.imageMode==='local'?'交付画幅':'画幅'}<select id="ws-image-ratio" ${allowedRatios().length?'':'disabled'}>${state.imageRatio?'':'<option value="">工作流默认</option>'}${Object.entries(tabs).filter(([value])=>allowedRatios().includes(value)).map(([value,label])=>`<option value="${value}" ${state.imageRatio===value?'selected':''}>${label}</option>`).join('')}</select></label><label class="ws-label">${current?.size_mode==='delivery'&&state.imageMode==='local'?'交付尺寸':'基础尺寸'}<select id="ws-image-quality" ${allowedQualities().length?'':'disabled'}>${state.imageQuality?'':'<option value="">模型默认</option>'}${allowedQualities().map(value=>`<option value="${value}" ${state.imageQuality===value?'selected':''}>${sizeLabel(value)}</option>`).join('')}</select></label></div>
       <p class="ws-helper">${state.imageMode==='local'?esc([current?.execution,current?.billing,current?.estimated_seconds==null?'耗时待测速':('历史约 '+current.estimated_seconds+' 秒')].filter(Boolean).join(' · ')):'外部 API 是否接受该尺寸取决于供应商。'}</p>
       ${state.imageMode==='local'&&allowedRatios().length<8&&alternativeSize(current)?`<p class="ws-helper">当前模板仅开放所列尺寸。<button type="button" class="ws-button" data-ws-action="image-switch-size" data-id="${esc(alternativeSize(current).id)}">切到 ${esc(alternativeSize(current).title)} 保留提示词</button></p>`:''}
+      ${current?.size_mode==='delivery'&&state.imageMode==='local'?'<p class="ws-helper">此模板保留原采样尺寸，交付文件按所选尺寸居中裁切和缩放。</p>':''}
+      ${current?.default_width&&state.imageMode==='local'?'<p class="ws-helper">模板基础默认 '+current.default_width+' × '+current.default_height+'</p>':''}
       ${imageReferences(current)}
       <button class="ws-button ws-primary ws-generate" data-ws-action="generate-image" ${state.uploadingRefs||state.busy==='image'||state.imageMode==='local'&&(!current||current.reference_required&&!state.imageRefs.slice(0,current.reference_slots).some(Boolean))?'disabled':''}>${icon('sparkle')}${state.busy==='image'?'正在生成…':'生成图像'}</button><p class="ws-helper">${state.imageMode==='local'?'生成会占用当前5090；二采或放大可能改变最终尺寸。':'外部API费用按供应商规则结算。'}</p></aside>
-      <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果"><a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>${(state.imageResults?.length||state.imageURL.includes('/studio-api/'))?`<div class="ws-image-thumbnails">${state.imageResults.map((url,i)=>`<button type="button" data-ws-action="image-result" data-index="${i}" aria-label="查看结果 ${i+1}"><img src="${esc(url)}" alt="结果 ${i+1}"></button>`).join('')}</div><div class="ws-image-task-actions">${button('保存到我的图片素材','image-save','save')}${button('下载当前','image-download','download')}${button('下载本次全部','image-download-all','download',false,state.imageResults.length>1?'':'disabled')}</div>`:''}`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
+      <article class="ws-image-preview">${state.imageURL?`<img src="${esc(state.imageURL)}" alt="生成结果">${state.appliedStyle?`<p class="ws-helper">实际提交风格 · ${esc(state.appliedStyle)}</p>`:''}<a class="ws-button" href="${esc(state.imageURL)}" target="_blank" rel="noopener">${icon('download')}打开原图</a>${(state.imageResults?.length||state.imageURL.includes('/studio-api/'))?`<div class="ws-image-thumbnails">${state.imageResults.map((url,i)=>`<button type="button" data-ws-action="image-result" data-index="${i}" aria-label="查看结果 ${i+1}"><img src="${esc(url)}" alt="结果 ${i+1}"></button>`).join('')}</div><div class="ws-image-task-actions">${button('保存到我的图片素材','image-save','save')}${button('下载当前','image-download','download')}${button('下载本次全部','image-download-all','download',false,state.imageResults.length>1?'':'disabled')}</div>`:''}`:empty('image','把想象，变成第一张参考图','角色设定、分镜静帧、服装与场景，都可以从这里开始。')}<div class="ws-generation-state" role="status">${esc(state.imageStatus||'等待生成')}</div></article></div></section>`;
   }
   function exportView(){
     return heading('EDITING HANDOFF','让生成的镜头，走进剪辑时间线。',state.exportProjectId?'当前项目：'+esc(state.exportProjectTitle)+' · 按分镜顺序选择成片':'按选取顺序生成可编辑的剪映草稿包，保留视频素材和原音轨。',button('刷新成片','refresh-videos','refresh'))+
@@ -275,7 +351,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     while(images.length&&!images.at(-1))images.pop();
     if(workflow.reference_required&&!images.some(Boolean))throw Error('此工作流需要先上传参考图片');
     preference();
-    const body={workflow_id:workflow.id,prompt:workflow.supports_prompt===false?'依参考图套用固定工作流':state.imagePrompt,images,
+    const body={workflow_id:workflow.id,style_id:state.imageStyle||null,prompt:workflow.supports_prompt===false?'依参考图套用固定工作流':state.imagePrompt,images,
       ...(projectId()?{project_id:projectId()}:{}),
       ...(state.imageRatio?{aspect_ratio:ratios[state.imageRatio]||state.imageRatio}:{}),
       ...(state.imageQuality?{megapixels:Number(state.imageQuality)}:{}),
@@ -288,6 +364,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     state.imageStatus='已提交，可继续编辑下一张图片。进度见「生图任务」。';
   }
   function displayImageJob(job){
+    state.appliedStyle=job.context?.image_style||'';
     state.imageResults=resultImages(job.result);
     state.imageURL=state.imageResults[0]||'';
     state.imageContext=job.context||{};
@@ -318,6 +395,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     state.imageRatio=params.aspect_ratio?.split(' ')[0]||'';
     state.imageQuality=params.megapixels==null?'':String(params.megapixels);
     state.referenceStrength=params.reference_strength;
+    state.imageStyle=params.style_id||'';
     state.imageRefs=(params.images?.length?params.images:params.image?[params.image]:[]).map(url=>url?{url}:null);
     fitOptions();refresh();
     if(action==='retry')await generateImage();
@@ -325,6 +403,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   }
   async function generateImage(){
     if(state.busy==='image'||state.uploadingRefs)return;
+    if(state.imageMode==='local')matchStyle();
     if(!state.imagePrompt.trim()&&(state.imageMode==='api'||state.workflow?.supports_prompt!==false))throw Error('请先填写画面描述');
     if(state.imagePrompt.length>promptLimit())throw Error('提示词超过当前模型允许的字符数');
     state.busy='image';state.imageStatus='正在提交生成任务…';refresh();
@@ -338,7 +417,8 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
           '4:3':'1024x768','3:4':'768x1024','2:3':'1024x1536','3:2':'1536x1024','21:9':'1792x768'};
         const size=sizes[state.imageRatio]||sizes['1:1'];
         const project_id=projectId()||undefined;
-        const result=await request('/image',json('POST',{provider_id:providerId,model,prompt:state.imagePrompt,size,project_id,count:state.apiImageCount}));
+        const result=await request('/image',json('POST',{provider_id:providerId,model,prompt:state.imagePrompt,size,project_id,count:state.apiImageCount,style_id:state.imageStyle||null}));
+        state.appliedStyle=result.image_style||'';
         state.imageURL=result.url;
         state.imageResults=(result.items||[result]).map(item=>item.url);
         if(project_id){
@@ -413,6 +493,11 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       case 'script-assets':
       case 'open-batch':{if(!state.script)throw Error('请先选择剧本');await saveScript();const result=await request('/canvas/import-script',json('POST',{script_id:state.script.id}));if(name==='script-assets')await openAssets(state.script.id);else await openStoryboard(state.script.id);break;}
       case 'text-models':modelDialog('text');break;
+      case 'image-style-picker':await loadImageStyles();imageStylePicker();break;
+      case 'image-skill':await optimizeImage(false);break;
+      case 'image-custom-skill':await optimizeImage(true);break;
+      case 'image-skill-config':await window.lichtvOpenPromptSkill('image');break;
+      case 'image-skill-undo':state.imagePrompt=state.originalPrompt;state.originalPrompt=null;refresh();break;
       case 'image-models':modelDialog('image');break;
       case 'image-pick':await pickImageReference(Number(element.dataset.slot));break;
       case 'image-remove':state.imageRefs[Number(element.dataset.slot)]=null;refresh();break;
@@ -453,11 +538,13 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   document.addEventListener('change',async event=>{
     try{
       for(const kind of ['novel','script'])for(const type of ['file','folder'])if(event.target.id===`ws-${kind}-${type}`)await importFiles(kind,event.target.files,type==='folder');
-      if(event.target.id==='ws-image-workflow'){state.workflow=state.workflows.find(w=>w.id===event.target.value);state.referenceStrength=null;state.imagePreference=null;preference();refresh();}
+      if(event.target.id==='ws-image-workflow'){state.workflow=state.workflows.find(w=>w.id===event.target.value);
+        if(!state.workflow?.style_support)state.imageStyle='';state.referenceStrength=null;state.imagePreference=null;preference();refresh();}
       if(event.target.id==='ws-image-provider'){state.providerId=event.target.value;state.model=null;refresh();}
       if(event.target.id==='ws-image-count')state.apiImageCount=Number(event.target.value);
       if(event.target.id==='ws-image-model')state.model=event.target.value;
-      if(event.target.id==='ws-image-ratio'){state.imageRatio=event.target.value;preference(true);}
+      if(event.target.id==='ws-image-style')selectImageStyle(event.target.value);
+      if(event.target.id==='ws-image-ratio'){state.imageRatio=event.target.value;fitOptions();preference(true);refresh();}
       if(event.target.id==='ws-image-quality'){state.imageQuality=event.target.value;preference(true);}
       if(event.target.id==='ws-draft-ratio')state.draftRatio=event.target.value;
       if(event.target.id==='ws-image-reference'||event.target.dataset.wsImageSlot!==undefined){
@@ -468,5 +555,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   document.addEventListener('dragover',event=>{if(event.target.closest('[data-ws-drop]'))event.preventDefault();});
   document.addEventListener('drop',event=>{if(event.target.closest('[data-ws-drop="novel"]')){event.preventDefault();importFiles('novel',event.dataTransfer.files).catch(error=>toast(error.message));}});
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&state.view==='scripts'){event.preventDefault();saveScript().catch(error=>toast(error.message));}});
-  return {render,load,continueNovel,currentScriptId:()=>state.script?.id,currentNovelId:()=>state.novel?.id,saveScript,modelDialog,async openScript(id){await load();state.script={...state.scripts.find(s=>s.id===id)};if(!state.script.id)throw Error('剧本不存在');go('scripts');},async exportProject(projectId){const data=projectId?await request('/production/projects/'+projectId+'/videos'):{items:[],project:{title:'LichTV短剧'}};state.exportProjectId=projectId||'';state.exportProjectTitle=projectId?data.project.title:'';state.draftTitle=data.project.title;state.manualVideos=[];state.videos=data.items;state.selectedVideos=data.items.slice(0,12).map(v=>v.url);state.draft=null;go('export');if(data.items.length>12)toast('已按分镜顺序预选前12段，其余可分批导出');},enter(view){state.view=view;clearInterval(imageTimer);if(view==='images'){preference();refresh();pollImages().catch(()=>{});imageTimer=setInterval(()=>pollImages().catch(()=>{}),5000);}if(view==='export')refreshVideos().catch(error=>toast(error.message));}};
+  return {render,load,refreshSkills:()=>{if(state.view==='images')refresh();},continueNovel,currentScriptId:()=>state.script?.id,currentNovelId:()=>state.novel?.id,saveScript,modelDialog,async openScript(id){await load();state.script={...state.scripts.find(s=>s.id===id)};if(!state.script.id)throw Error('剧本不存在');go('scripts');},async exportProject(projectId){const data=projectId?await request('/production/projects/'+projectId+'/videos'):{items:[],project:{title:'LichTV短剧'}};state.exportProjectId=projectId||'';state.exportProjectTitle=projectId?data.project.title:'';state.draftTitle=data.project.title;state.manualVideos=[];state.videos=data.items;state.selectedVideos=data.items.slice(0,12).map(v=>v.url);state.draft=null;go('export');if(data.items.length>12)toast('已按分镜顺序预选前12段，其余可分批导出');},enter(view){state.view=view;clearInterval(imageTimer);if(view==='images'){
+      Promise.all([loadImageStyles(),request('/prompt-skills').then(data=>{window.lichtvPromptPresets=data.items;})])
+        .then(()=>{if(state.view==='images'){matchStyle();refresh();}}).catch(()=>{});preference();refresh();pollImages().catch(()=>{});imageTimer=setInterval(()=>pollImages().catch(()=>{}),5000);}if(view==='export')refreshVideos().catch(error=>toast(error.message));}};
 }

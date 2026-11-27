@@ -51,7 +51,10 @@ def test_delete_novel_is_owned_and_preserves_detached_script_and_project(env):
 
 def test_style_favorites_recent_custom_preview_and_owner_isolation(env):
     one,two,studio,_=env
-    before=one.get('/production/styles').json();assert len(before['items'])==13 and all(s['preview_url'].endswith('.webp?v=1.4.0') for s in before['items'])
+    before=one.get('/production/styles').json()
+    assert len(before['items'])==14
+    assert next(s for s in before['items'] if s['id']=='lineart')['category']=='动画'
+    assert all(s['preview_url'].endswith('.webp?v=1.4.0') for s in before['items'] if s['id']!='lineart')
     assert one.put('/production/styles/favorites',json={'favorites':['ink','anime']}).status_code==200
     assert two.get('/production/styles').json()['preferences']['style_favorites']==[]
     cover=one.post('/accounts/upload',files={'file':('style.png',image_bytes())}).json()

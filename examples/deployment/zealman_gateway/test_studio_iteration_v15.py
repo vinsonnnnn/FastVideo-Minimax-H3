@@ -17,7 +17,7 @@ def test_node_links_drive_submission_and_preserve_other_accounts(env):
     runtime.catalog.append(plan(REFERENCE_WORKFLOW,True,True))
     runtime.fleet.config_path.write_text('{"nodes":[]}')
     image_id=upload(owner)
-    material={'id':'first','kind':'character','name':'小艾','version':'v1','image_id':image_id}
+    material={'id':'first','kind':'image','name':'小艾','version':'v1','image_id':image_id}
     shots=[{'id':f'shot{i}','kind':'shot','name':f'镜头 {i}','prompt':'@小艾转身', 'seconds':2} for i in (1,2)]
     graph=owner.post('/node-canvas',json={'title':'节点测试'}).json()
     path='/node-canvas/'+graph['id']

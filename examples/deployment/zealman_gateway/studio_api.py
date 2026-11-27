@@ -539,7 +539,7 @@ class CanvasSkillInput(BaseModel):
     parts: list[CanvasSkillPart] = Field(min_length=1, max_length=24)
 
 
-def queue_canvas_prompt(body: CanvasSkillInput):
+def queue_canvas_prompt(body: CanvasSkillInput, stage='video'):
     from studio_accounts import CURRENT_USER
     from studio_story import completion_text
 
@@ -560,14 +560,14 @@ def queue_canvas_prompt(body: CanvasSkillInput):
         from studio_story import ModelChoice
         data = read_store()
         provider = None
-        if not (data.get('stage_models', {}).get('video') or data.get('defaults', {}).get('text')):
+        if stage=='video' and not (data.get('stage_models', {}).get(stage) or data.get('defaults', {}).get('text')):
             operations = app.state.operations
             if not operations.preset_config().get('default_provider'):
                 provider = next((item for item in operations.presets() if item['id']=='platform-deepseek'), None)
         if provider:
             model = provider['models'][0]
         else:
-            provider, model = app.state.story.model(ModelChoice(), stage='video')
+            provider, model = app.state.story.model(ModelChoice(), stage=stage)
     content = []
     image_bytes = 0
     for part in body.parts:
@@ -610,6 +610,66 @@ def queue_canvas_prompt(body: CanvasSkillInput):
                 'usage':counts, 'estimated_cost_cny':estimate}
 
     return app.state.canvas_text_queue.submit(actor['id'], run)
+
+
+class PromptSkill(BaseModel):
+    name: str = Field(min_length=1,max_length=100)
+    description: str = Field(default='',max_length=500)
+    instructions: str = Field(min_length=1,max_length=3000)
+
+
+class PromptOptimization(BaseModel):
+    prompt: str = Field(min_length=1,max_length=16000)
+    style_id: str | None = Field(default=None,max_length=100)
+    custom: bool = False
+
+
+@app.get('/prompt-skills')
+def list_prompt_skills():
+    return {'items':read_store().get('prompt_skills',{}),
+            'contract':{'input':'prompt, style_id（图片可选）','output':'纯文本提示词'}}
+
+
+@app.put('/prompt-skills/{medium}')
+def save_prompt_skill(medium: Literal['image','video'], body: PromptSkill):
+    if not body.name.strip() or not body.instructions.strip():
+        raise HTTPException(422,'请填写 Skill 名称和提示词指令')
+    with LOCK:
+        data=read_store()
+        data.setdefault('prompt_skills',{})[medium]=body.model_dump()
+        save_store(data)
+    return {'success':True}
+
+
+@app.delete('/prompt-skills/{medium}')
+def delete_prompt_skill(medium: Literal['image','video']):
+    with LOCK:
+        data=read_store()
+        data.setdefault('prompt_skills',{}).pop(medium,None)
+        save_store(data)
+    return {'success':True}
+
+
+@app.post('/prompt-skills/{medium}/jobs')
+def submit_prompt_skill(medium: Literal['image','video'], body: PromptOptimization):
+    owner=image_account()
+    skills=read_store().get('prompt_skills',{})
+    skill=skills.get(medium) if body.custom else None
+    if body.custom and not skill:
+        raise HTTPException(422,'该自定义 Skill 未配置')
+    rules={
+      'image':'优化静态画面提示词。保留主体与数量，写清风格、构图、光线与材质，并在末尾给出应避免的元素。',
+      'video':'优化视频分镜提示词。保留主体与参考图标签、对白、时长和已有六段格式，突出运镜、节奏、动作衔接与起止状态。'}
+    instructions=rules[medium]+' 只返回可直接使用的提示词正文，不返回 Markdown 代码围栏或解释。'
+    if skill:
+        instructions+='\n用户配置的任务要求：'+skill['instructions']
+    prompt=body.prompt
+    if body.style_id and medium=='image':
+        style=app.state.creative_library.style(owner['id'],body.style_id)
+        prompt=f"风格要求：{style['name']}。{style['prompt']}\n画面描述：{prompt}"
+    job=queue_canvas_prompt(CanvasSkillInput(instructions=instructions,parts=[CanvasSkillPart(type='text',text=prompt)]),
+                            stage='assets' if medium=='image' else 'video')
+    return app.state.canvas_text_queue.status(job.owner, job.id)
 
 
 @app.post('/canvas/text/jobs')
@@ -675,6 +735,7 @@ class ImageInput(BaseModel):
     prompt: str = Field(min_length=1, max_length=10_000)
     size: str = Field(default='1024x1024', pattern=r'^\d{3,4}x\d{3,4}$')
     count: int = Field(default=1, ge=1, le=4)
+    style_id: str | None = Field(default=None,max_length=100)
 
 
 def image_provider(provider_id,model):
@@ -686,7 +747,10 @@ def image_provider(provider_id,model):
 
 def generate_images(account, provider, body, context):
     canvas=app.state.canvas
-    response = remote_json(provider, '/images/generations', {'model':body.model,'prompt':body.prompt,'size':body.size,'n':body.count})
+    from studio_asset_pipeline import image_style_prompt
+    style=app.state.creative_library.style(account['id'],body.style_id) if body.style_id else None
+    prompt=image_style_prompt(style,body.prompt) if style else body.prompt
+    response = remote_json(provider, '/images/generations', {'model':body.model,'prompt':prompt,'size':body.size,'n':body.count})
     results = []
     for item in response.get('data', [])[:body.count]:
         if item.get('b64_json'):
@@ -703,7 +767,9 @@ def generate_images(account, provider, body, context):
         results.append(asset)
     if not results:
         raise HTTPException(502, '图像 API 未返回可保存的图片')
-    return {**results[0], 'items':results}
+    if style:
+        app.state.creative_library.recent_style(account['id'],style['id'])
+    return {**results[0], 'items':results,'image_style':style['name'] if style else None}
 
 
 def image_account():
