@@ -1,5 +1,6 @@
 """H3 JSONL contract, project style, and frame-dependent video submission."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import random
@@ -235,6 +236,8 @@ class Director:
         nodes = project['nodes']
         node = nodes[index]
         source = body.source_node_id or (nodes[index-1]['id'] if index else None)
+        if node.get('reference_lock') and (body.model_dump() | {'source_node_id':source}) != node.get('continuity'):
+            raise HTTPException(422,'请先解锁参考图，再修改接续设置')
         refs = node.get('images', [])
         anchor = node.get('continuity_frame') or {}
         if body.enabled and body.frame == 'upload':
@@ -267,23 +270,177 @@ class Director:
             self.update_continuity(user_id, project, index, body)
         return self.app.state.story.mutate(user_id, project_id, edit, expected_revision)
 
-    def submission(self,body,user,plan):
+    def source_job(self, owner, project_id, link, completed=False):
+        eligible=" AND status='done'" if completed else ''
+        rows=self.accounts.rows(
+            "SELECT * FROM jobs WHERE user_id=? AND seconds>0"+eligible+
+            " AND json_extract(context_json,'$.project_id')=? AND json_extract(context_json,'$.scene_id')=?"
+            " ORDER BY created_at DESC,id DESC", (owner,project_id,link.get('source_node_id')))
+        return next((job for job in rows if not link.get('source_job_id') or job['id']==link['source_job_id']),None)
+
+    def saved_frame(self, owner, node):
+        link=node.get('continuity') or {}
+        frame=node.get('continuity_frame') or {}
+        if not link.get('enabled') or not frame.get('asset_id') or frame.get('frame')!=link.get('frame'):
+            return None
+        if link.get('frame')=='at' and (frame.get('source_job_id')!=link.get('source_job_id')
+                                      or abs(frame.get('timestamp',0)-link.get('timestamp',0))>.001):
+            return None
+        try:
+            return self.canvas.asset(owner,frame['asset_id'])
+        except HTTPException:
+            return None
+
+    def with_frame(self, body, images, asset, plan, locked=False):
+        from studio_asset_pipeline import image_capacity
+        if image_capacity(plan)<9:
+            raise HTTPException(422,'请选择支持图9接续的工作流，例如 U00 或 U24')
+        images=(images+['']*9)[:9]
+        images[8]=self.canvas.public_asset(asset)['url']
+        prompt=body.prompt
+        note='<Picture 9> is the selected opening composition reference.'
+        if 'subject_definitions:' in prompt and not locked:
+            sections=split_sections(prompt)
+            sections['subject_definitions']+='\n'+note
+            sections['detailed_description']=note+'\n'+sections['detailed_description']
+            prompt=join_sections(sections)
+        else:
+            prompt+='\n'+note
+        return body.model_copy(update={'images':images,'image':None,'prompt':prompt}),None
+
+    def locked_references(self, owner, body):
+        if not body.project_id or not body.scene_id:
+            return {}
+        project=self.canvas.project(owner,body.project_id)
+        node=next((node for node in project['nodes'] if node['id']==body.scene_id),{})
+        if node.get('reference_lock') is not True:
+            return {}
+        incoming=body.images or ([body.image] if body.image else [])
+        result={}
+        for index, ref in enumerate(node.get('images',[])[:9]):
+            if not isinstance(ref,dict):
+                continue
+            uri=ref.get('path') or ref.get('url') or ref.get('id')
+            if not uri:
+                continue
+            # Browser-local uploads become owned assets when the native worker
+            # uploads this submission. Persistent server-owned slots use their saved asset.
+            if ref.get('source')=='local' or uri.startswith(('blob:','data:','local:')):
+                uri=incoming[index] if index<len(incoming) else None
+            asset=self.canvas.reference_asset(owner,uri) if uri else None
+            if not asset:
+                raise HTTPException(422,'锁定参考图未上传完成，请重新上传后锁定')
+            result[index]=asset
+        if not result:
+            raise HTTPException(422,'参考图锁定至少需要一张图片')
+        return result
+
+    def reference_consistency(self, job, result, asset_ids):
+        """Compare color and coarse composition across three frames as a visual aid."""
+        from PIL import Image, ImageStat, ImageChops
+        import imageio_ffmpeg
+        from studio_node_canvas import result_video
+
+        def thumbnail(image):
+            return image.convert('RGB').resize((32,32),Image.Resampling.BILINEAR)
+
+        url=result_video(result)
+        assets=self.accounts.rows("SELECT * FROM media WHERE id=? AND user_id=? AND job_id=?",
+                                  (url.rsplit('/',1)[-1],job['user_id'],job['id'])) if url else []
+        if not assets:
+            return None
+        try:
+            refs=[]
+            for identifier in asset_ids:
+                asset=self.canvas.asset(job['user_id'],identifier)
+                with Image.open(io.BytesIO(self.canvas.bytes(asset))) as image:
+                    refs.append(thumbnail(image))
+            with tempfile.TemporaryDirectory(prefix='lichtv-visual-check-') as directory:
+                video=Path(directory)/'result.mp4'
+                with self.runtime.open_media(assets[0]) as response, video.open('wb') as stream:
+                    remaining=32*1024*1024
+                    while chunk:=response.read(min(1024*1024,remaining+1)):
+                        remaining-=len(chunk)
+                        if remaining<0:
+                            return None
+                        stream.write(chunk)
+                binary=imageio_ffmpeg.get_ffmpeg_exe()
+                frames=[]
+                for fraction in (.08,.40,.72):
+                    data=subprocess.run([binary,'-hide_banner','-loglevel','error','-ss',str(job['seconds']*fraction),
+                                         '-i',str(video),'-frames:v','1','-vf','scale=32:32','-pix_fmt','rgb24',
+                                         '-f','rawvideo','-'],capture_output=True,check=True,timeout=8).stdout
+                    if len(data)==32*32*3:
+                        frames.append(Image.frombytes('RGB',(32,32),data))
+            if not frames or not refs:
+                return None
+            def similarity(left,right):
+                colors=sum(abs(a-b) for a,b in zip(left.histogram(),right.histogram()))/(2*32*32*3)
+                layout=sum(ImageStat.Stat(ImageChops.difference(left,right)).mean)/(3*255)
+                return 1-(.45*colors+.55*layout)
+            score=sum(max(similarity(frame,ref) for ref in refs) for frame in frames)/len(frames)
+            return {'level':'高' if score>=.70 else '中' if score>=.52 else '低','method':'色彩与构图粗略对照'}
+        except (HTTPException, OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def project_video_status(self, owner, project):
+        results={}
+        rows=self.accounts.rows("SELECT result,context_json FROM jobs WHERE user_id=? AND status='done' "
+            "AND json_extract(context_json,'$.project_id')=? AND json_type(result,'$.reference_consistency') IS NOT NULL "
+            "ORDER BY created_at DESC,id DESC", (owner,project['id']))
+        for row in rows:
+            node=json.loads(row['context_json']).get('scene_id')
+            results.setdefault(node,json.loads(row['result'])['reference_consistency'])
+        return {node['id']:self.continuity_status(owner,project,node) | {'consistency':results.get(node['id'])}
+                for node in project['nodes'] if (node.get('continuity') or {}).get('enabled') or node.get('reference_lock')}
+
+    def continuity_status(self, owner, project, node):
+        link=node.get('continuity') or {}
+        if not link.get('enabled'):
+            return {'state':'disabled'}
+        source=next((n for n in project['nodes'] if n['id']==link.get('source_node_id')),None)
+        data={'source_id':source['id'] if source else None,
+              'source_title':(source.get('title') or '镜头 '+str(source.get('folderName',''))) if source else None}
+        if self.saved_frame(owner,node) or link.get('frame')=='upload' and link.get('reference_asset_id'):
+            return data | {'state':'ready'}
+        job=self.source_job(owner,project['id'],link) if source else None
+        state={'done':'done','failed':'retry','cancelled':'retry'}.get(job['status'],'queued') if job else 'missing'
+        return data | {'state':state}
+
+    def submission(self,body,user,plan,locked=None):
         if not body.project_id:return body,None
         project=self.canvas.project(user['id'],body.project_id)
         node=next((n for n in project['nodes'] if n['id']==body.scene_id),None)
         prompt=body.prompt
-        if plan.get('duration_key'):
+        if locked:
+            from studio_asset_pipeline import image_capacity
+            if max(locked)>=image_capacity(plan):
+                raise HTTPException(422,'该工作流无法接收全部锁定参考图，请切换工作流或先解锁')
+            images=(list(body.images or ([body.image] if body.image else []))+['']*9)[:9]
+            tags=[]
+            for index,asset in locked.items():
+                images[index]=self.canvas.public_asset(asset)['url']
+                if index!=8 or not node.get('continuity_frame'):
+                    tags.append(f'<Picture {index+1}>')
+            while images and not images[-1]:
+                images.pop()
+            anchor=', '.join(tags) or '<Picture 9>'
+            direction=('Preserve the visible identities, faces, costumes, scenery, palette and illustration style in '
+                       +anchor+'. Animate the action, timing and camera described below.\n')
+            body=body.model_copy(update={'prompt':direction+prompt,'images':images,'image':None})
+            prompt=body.prompt
+        elif plan.get('duration_key'):
             if re.search(r'(?m)^subject_definitions:',prompt):prompt=normalized_prompt(prompt,project)
             elif project.get('visual_style'):prompt+='\nVisual style: '+style_for(project)['prompt']+'\nNo background music.'
         elif project.get('visual_style'):prompt+='\nVisual style: '+style_for(project)['prompt']
-        mapping=aliases(project)
+        mapping=aliases(project) if not locked else {}
         # Asset handles remain editable in the UI; only the server translates
         # them into model reference tags for this particular shot.
         for name,item in sorted(mapping.items(),key=lambda pair:-len(pair[0])):
             ordinal=next(i for i,a in enumerate(project.get('production_assets',[]),1) if a['key']==item['key'])
             suffix = r'(?![a-zA-Z0-9_])' if name[-1:].isascii() and name[-1:].isalnum() else ''
             prompt=re.sub(r'@'+re.escape(name)+suffix,'<Subject '+str(ordinal)+'>',prompt)
-        if node and node.get('asset_keys') and re.search(r'(?m)^subject_definitions:',prompt):
+        if not locked and node and node.get('asset_keys') and re.search(r'(?m)^subject_definitions:',prompt):
             sections=split_sections(prompt);definitions=[];refs=node.get('images',[])
             for key in node['asset_keys']:
                 spec=next((a for a in project.get('production_assets',[]) if a['key']==key),None)
@@ -295,30 +452,38 @@ class Director:
             if definitions:sections['subject_definitions']='\n'.join(definitions);prompt=join_sections(sections)
         updated=body.model_copy(update={'prompt':prompt});link=node.get('continuity',{}) if node and plan.get('duration_key') else {}
         if not link.get('enabled'):return updated,None
-        nodes=project['nodes'];idx=nodes.index(node)
-        if link['frame']!='upload' and not any(n['id']==link.get('source_node_id') for n in nodes[:idx]):raise HTTPException(422,'镜头接续来源无效，请重新选择')
-        images=body.images or ([body.image] if body.image else [])
-        # Reused preview frames must not occupy an ordinary reference slot.
+        images=list(body.images or ([body.image] if body.image else []))
+        saved=self.saved_frame(user['id'],node)
+        if saved and not body.skip_continuity:
+            return self.with_frame(updated,images,saved,plan,bool(locked))
         refs=node.get('images',[])
-        if len(images)==9 and len(refs)>8 and refs[8] and refs[8].get('id')==node.get('continuity_frame',{}).get('asset_id'):images=images[:8]
-        images=['' if v==node.get('continuity_frame',{}).get('url') else v for v in images]
-        while images and not images[-1]:images.pop()
-        if len(images)>8:raise HTTPException(422,'接续参考占1个图片槽，普通参考图最多8张')
+        if len(images)==9 and len(refs)>8 and refs[8] and refs[8].get('id')==node.get('continuity_frame',{}).get('asset_id'):
+            images=images[:8]
+        while images and not images[-1]:
+            images.pop()
+        standalone=updated.model_copy(update={'images':images,'image':None})
+        if body.skip_continuity:
+            return standalone,None
         if link['frame']=='upload':
-            if plan['id'].startswith('API-U03'):raise HTTPException(422,'请选择支持参考图的工作流')
+            if len(images)>8:
+                raise HTTPException(422,'接续参考占1个图片槽，普通参考图最多8张')
             asset=self.canvas.asset(user['id'],link['reference_asset_id'])
-            images=(images+['']*9)[:9];images[8]=self.canvas.public_asset(asset)['url']
-            note='<Picture 9> is the selected opening composition reference.'
-            prompt=updated.prompt
-            if 'subject_definitions:' in prompt:
-                sections=split_sections(prompt);sections['subject_definitions']+='\n'+note;sections['detailed_description']=note+'\n'+sections['detailed_description'];prompt=join_sections(sections)
-            else:prompt+='\n'+note
-            return updated.model_copy(update={'images':images,'image':None,'prompt':prompt}),None
-        candidates=self.accounts.rows("SELECT * FROM jobs WHERE user_id=? AND seconds>0 ORDER BY created_at DESC,id DESC",(user['id'],))
-        parent=next((job for job in candidates if (ctx:=json.loads(job.get('context_json') or '{}')).get('project_id')==project['id'] and ctx.get('scene_id')==link['source_node_id'] and (not link.get('source_job_id') or job['id']==link['source_job_id'])),None)
-        if not parent:raise HTTPException(409,'请先提交来源镜头，或使用一键制作按顺序生成')
-        if parent['status'] in ('failed','cancelled'):raise HTTPException(409,'来源镜头失败或取消，请先重新生成来源镜头')
-        if plan['id'].startswith('API-U03'):raise HTTPException(422,'接续参考需选择U00等支持图片参考的H3工作流')
+            return self.with_frame(updated,images,asset,plan,bool(locked))
+        nodes=project['nodes']
+        valid_source=any(n['id']==link.get('source_node_id') for n in nodes[:nodes.index(node)])
+        parent=self.source_job(user['id'],project['id'],link) if valid_source else None
+        if not parent or parent['status'] in ('failed','cancelled'):
+            if any(images):
+                return standalone,None
+            source=next((n for n in nodes if n['id']==link.get('source_node_id')),None)
+            name=source.get('title') or '镜头 '+str(source.get('folderName','')) if source else '前一镜头'
+            raise HTTPException(409,{'code':'continuity_source_missing','message':f'还差一步：请提交来源「{name}」，或关闭接续单独生成',
+                                     'source_id':source['id'] if source else None})
+        if len(images)>8:
+            raise HTTPException(422,'接续参考占1个图片槽，普通参考图最多8张')
+        from studio_asset_pipeline import image_capacity
+        if image_capacity(plan)<9:
+            raise HTTPException(422,'请选择支持图9接续的工作流，例如 U00 或 U24')
         metadata={'source_job_id':parent['id'],'project_id':project['id'],'node_id':node['id'],'frame':link['frame'],'seed':link.get('seed',0),'timestamp':link.get('timestamp',0)}
         return updated.model_copy(update={'images':images,'image':None}),metadata
 
@@ -365,19 +530,32 @@ class Director:
             with self.accounts.transaction() as db:db.execute('UPDATE canvas_assets SET source_key=? WHERE id=?',(key,asset['id']))
             return self.canvas.asset(user_id,asset['id'])
 
-    def prepare_reference(self,user_id,project_id,node_id,expected_revision=None):
+    def prepare_reference(self,user_id,project_id,node_id,expected_revision=None,selection=None):
         project=self.canvas.project(user_id,project_id)
-        node=next((n for n in project['nodes'] if n['id']==node_id),None)
-        if not node or not node.get('continuity',{}).get('enabled'):raise HTTPException(422,'请先开启镜头参考')
+        index=next((i for i,n in enumerate(project['nodes']) if n['id']==node_id),None)
+        if index is None:
+            raise HTTPException(404,'镜头不存在')
+        if selection:
+            self.update_continuity(user_id,project,index,selection)
+        node=project['nodes'][index]
+        if not node.get('continuity',{}).get('enabled'):raise HTTPException(422,'请先开启镜头参考')
+        if node.get('reference_lock'):
+            raise HTTPException(422,'请先解锁参考图，再提取或更换参考帧')
         link=node['continuity'];parent=None
         if link['frame']=='upload':asset=self.canvas.asset(user_id,link['reference_asset_id'])
         else:
-            candidates=self.accounts.rows("SELECT * FROM jobs WHERE user_id=? AND status='done' AND seconds>0 ORDER BY created_at DESC,id DESC",(user_id,))
-            parent=next((j for j in candidates if (ctx:=json.loads(j.get('context_json') or '{}')).get('project_id')==project_id and ctx.get('scene_id')==link['source_node_id'] and (not link.get('source_job_id') or j['id']==link['source_job_id'])),None)
+            parent=self.source_job(user_id,project_id,link,completed=True)
             if not parent:raise HTTPException(409,'来源镜头尚未完成，请稍后再选择')
             asset=self.frame(user_id,parent['id'],link['frame'],link.get('seed',0),link.get('timestamp',0))
         def record(p):
-            target=next(n for n in p['nodes'] if n['id']==node_id)
+            target_index=next((i for i,n in enumerate(p['nodes']) if n['id']==node_id),None)
+            if target_index is None:
+                raise HTTPException(404,'镜头不存在')
+            if selection:
+                self.update_continuity(user_id,p,target_index,selection)
+            target=p['nodes'][target_index]
+            if target.get('reference_lock'):
+                raise HTTPException(422,'请先解锁参考图，再提取或更换参考帧')
             if target.get('continuity')!=link:raise HTTPException(409,'参考设置已变化，请重新选帧')
             refs=(target.get('images',[])+[None]*9)[:9]
             if refs[8] and refs[8].get('id')!=target.get('continuity_frame',{}).get('asset_id'):raise HTTPException(422,'第9图片槽已占用，请先腾出')
@@ -489,6 +667,18 @@ def install(app,accounts,runtime,user):
         revision = request.headers.get('X-LichTV-Canvas-Revision')
         result = director.prepare_reference(account['id'],project_id,node_id,revision)
         return {'project':result[0], 'revision':result[1]} if revision is not None else {'project':result}
+    @app.post('/production/projects/{project_id}/shots/{node_id}/select-reference')
+    def select_reference(project_id:str,node_id:str,body:ContinuityInput,request:Request):
+        revision=request.headers.get('X-LichTV-Canvas-Revision')
+        result=director.prepare_reference(user(request)['id'],project_id,node_id,revision,selection=body)
+        return {'project':result[0],'revision':result[1]} if revision is not None else {'project':result}
+
+    @app.get('/production/projects/{project_id}/continuity-status')
+    def continuity_status(project_id:str,request:Request):
+        account=user(request)
+        project=runtime.canvas.project(account['id'],project_id)
+        return {'items':director.project_video_status(account['id'],project)}
+
     @app.get('/production/projects/{project_id}/shots/{node_id}/reference-sources')
     def reference_sources(project_id:str,node_id:str,request:Request):
         account=user(request);project=runtime.canvas.project(account['id'],project_id)

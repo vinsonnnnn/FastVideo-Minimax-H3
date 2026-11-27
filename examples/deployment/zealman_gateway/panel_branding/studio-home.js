@@ -112,6 +112,7 @@ window.lichtvOpenPromptSkill=async medium=>{
   });
 };
 window.lichtvRunPromptSkill=(medium,body,onProgress)=>window.lichtvOptimizeText(body,onProgress,'/studio-api/prompt-skills/'+medium+'/jobs');
+window.lichtvOneClick=()=>document.querySelector('#studio-sidebar [data-flow=production-run]')?.click();
 window.lichtvPromptError=message=>toast(message,true);
 const productionViews=new Set(['asset-plan','storyboard','video-render']);
 const production=createProduction({toast,modal,refresh:()=>{if(productionViews.has(state.view))renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openExport:id=>workspace.exportProject(id),textModels:()=>workspace.modelDialog('text'),imageModels:()=>workspace.modelDialog('image')});
@@ -183,7 +184,11 @@ function setView(view, nativePage) {
 async function navigate(page, subPage) {
   if(!membership.requireLogin())return;
   if(!nativePages.has(page))throw Error("此工具已从工作台下架");
-  if(page==='zealman-h3canvas')await reloadPromptSkills().catch(()=>{});
+  if(page==='zealman-h3canvas'){
+    window.lichtvRecentWorkflowKey='lichtv:recent-video-workflow:'+(membership.state.user?.id||'guest');
+    await Promise.all([reloadPromptSkills().catch(()=>{}),getJSON('/studio-api/accounts/video-workflows')
+      .then(data=>{window.lichtvVideoWorkflows=data.items;}).catch(()=>{})]);
+  }
   state.requested=page;
   setView("native",page);
   await waitFor(()=>window.__LIANCHENG_NAV_READY__);

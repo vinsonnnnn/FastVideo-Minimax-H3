@@ -22,6 +22,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 ACTIVE = ('preparing', 'submitting', 'running', 'review')
+HEALTH_DISPLAY_TTL = 15
 
 
 class NodeInput(BaseModel):
@@ -258,11 +259,14 @@ class Fleet:
         for node in self.nodes():
             rows = self.accounts.rows('SELECT payload FROM gpu_node_health WHERE node_id=?', (node['id'],))
             health = json.loads(rows[0]['payload']) if rows else {'state': 'unchecked', 'healthy': False}
+            fresh=time.time()-health.get('checked_at',0)<=HEALTH_DISPLAY_TTL
+            if health.get('healthy') and not fresh:
+                health={**health,'healthy':False,'state':'unchecked'}
             active = self.active(node['id'])
             item = {k: node[k] for k in ('id', 'name', 'gpu', 'adapter', 'enabled', 'draining', 'max_concurrency', 'workflows')}
             item.update(health=health, active_jobs=len(active), review_jobs=sum(j['status'] == 'review' for j in active),
                         free_slots=max(0, node['max_concurrency'] - max(len(active), health.get('remote_load', 0)))
-                        if node['enabled'] and not node['draining'] and health.get('healthy') and health.get('next_probe', 0) >= time.time() else 0)
+                        if node['enabled'] and not node['draining'] and health.get('healthy') else 0)
             if private:
                 item.update(base_url=node['base_url'], catalog=node.get('catalog'),
                             api_key_configured=bool(node.get('api_key')), verify_workflows=node['verify_workflows'],
@@ -319,7 +323,7 @@ class Fleet:
                 status = db.execute('SELECT payload FROM gpu_node_health WHERE node_id=?', (candidate['id'],)).fetchone()
                 health = json.loads(status['payload']) if status else {}
                 if not (candidate['enabled'] and not candidate['draining'] and health.get('healthy')
-                        and health.get('next_probe', 0) >= time.time()
+                        and time.time() - health.get('checked_at', 0) <= 15
                         and job['workflow'] in health.get('available_workflows', [])):
                     continue
                 occupied = db.execute("SELECT count(*) FROM jobs WHERE node_id=? AND status IN ('preparing','submitting','running','review')", (candidate['id'],)).fetchone()[0]
@@ -546,6 +550,14 @@ class Fleet:
                 if result.get('results') or result.get('outputs'):
                     published = self.runtime.publish(job, result)
                     if published.get('results') or published.get('outputs'):
+                        locked=json.loads(job['payload']).get('_lichtv_reference_lock')
+                        if locked and hasattr(self.runtime,'director'):
+                            try:
+                                score=self.runtime.director.reference_consistency(job,published,locked)
+                            except Exception:
+                                score=None
+                            if score:
+                                published['reference_consistency']=score
                         saved = self.accounts.finish(job['id'], True, published)
                         if saved and hasattr(self.runtime, 'canvas'):
                             self.runtime.canvas.published(job, published)

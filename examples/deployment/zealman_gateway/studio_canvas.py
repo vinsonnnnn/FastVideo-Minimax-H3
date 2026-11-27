@@ -170,7 +170,19 @@ class Canvas:
                         for key in ('storyboard_ready','storyboard_versions','visual_style','director_skill','director_jsonl','storyboard_settings'):
                             if key in current:project[key]=current[key]
                         for node in project['nodes']:
-                            if 'asset_keys' in node:sync_references(node,current['production_assets'],self,user_id)
+                            if 'asset_keys' in node and not node.get('reference_lock'):
+                                sync_references(node,current['production_assets'],self,user_id)
+                    previous_nodes={node['id']:node for node in current.get('nodes',[]) if isinstance(node,dict) and 'id' in node}
+                    for node in project['nodes']:
+                        if not isinstance(node,dict):
+                            continue
+                        old=previous_nodes.get(node.get('id'),{})
+                        if old.get('reference_lock') is True and node.get('reference_lock') is True:
+                            for key in ('images','continuity','continuity_frame'):
+                                if key in old:
+                                    node[key]=old[key]
+                                else:
+                                    node.pop(key,None)
                 raw=json.dumps(value,ensure_ascii=False)
                 if len(raw.encode())>16*1024*1024:raise HTTPException(413,'画布数据过大，请拆分项目')
             stamp = time.time()
@@ -329,6 +341,10 @@ class Canvas:
         parsed=urllib.parse.urlsplit(reference)
         path=parsed.path.removeprefix('/lichtv')
         identifier=path.removeprefix('/studio-api/canvas/assets/').removesuffix('/content') if path.startswith('/studio-api/canvas/assets/') else reference
+        if path=='/api/comfy/view':
+            filename=urllib.parse.parse_qs(parsed.query).get('filename',[''])[0]
+            if re.fullmatch(r'asset_[0-9a-f]{32}\.png',filename):
+                identifier=filename
         try:
             asset=self.asset(user_id,identifier)
         except HTTPException:

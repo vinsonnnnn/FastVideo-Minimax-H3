@@ -173,7 +173,7 @@ class Accounts:
 
     def create_job(self, user, body, payload, seconds):
         fingerprint=dict(body)
-        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id','style_id'):
+        for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id','style_id','skip_continuity'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
         content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
@@ -304,6 +304,7 @@ class ConfirmInput(Input):
 class Adjustment(Input):
     delta: StrictInt = Field(ge=-100_000_000, le=100_000_000)
     reason: str = Field(min_length=4, max_length=200)
+    skip_continuity: bool = False
     idempotency_key: str = Field(min_length=8, max_length=100)
 
 
@@ -339,6 +340,7 @@ class Generation(Input):
     megapixels: float | None = Field(default=None, ge=0.15, le=2)
     style_id: str | None = Field(default=None,max_length=100)
     reference_strength: float | None = Field(default=None,ge=0,le=1,allow_inf_nan=False)
+    skip_continuity: bool = False
     idempotency_key: str = Field(min_length=8, max_length=100)
 
 
@@ -393,8 +395,11 @@ class Runtime:
             raise HTTPException(422,'当前工作流不支持指定基础像素')
         if body.reference_strength is not None and (plan.get('duration_key') or not field_names & REFERENCE_STRENGTH_FIELDS):
             raise HTTPException(422,'当前工作流没有可调参考强度')
-        dependency=None
-        if hasattr(self,'director'):body,dependency=self.director.submission(body,user,plan)
+        dependency,locked=None,{}
+        if hasattr(self,'director'):
+            if plan.get('duration_key'):
+                locked=self.director.locked_references(user['id'],body)
+            body,dependency=self.director.submission(body,user,plan,locked)
         requested_images = body.images or ([body.image] if body.image else [])
         if not plan.get('duration_key') and requested_images:
             from studio_asset_pipeline import image_capacity
@@ -484,6 +489,8 @@ class Runtime:
         if selected_style:
             payload['_lichtv_image_style']=selected_style['name']
         if dependency:payload['_lichtv_dependency']=dependency
+        if locked:
+            payload['_lichtv_reference_lock']=[ref['id'] for ref in locked.values()]
         return payload, seconds
 
     @staticmethod
@@ -707,6 +714,12 @@ def install(app, root, panel, catalog=None, start_worker=True):
                     db.execute("UPDATE jobs SET status='cancelled',updated_at=? WHERE id=?", (time.time(), job['id']))
         return {'ok': True}
 
+    @app.get('/accounts/video-workflows')
+    def video_workflows(request: Request):
+        user(request)
+        from studio_asset_pipeline import native_video_registry
+        return {'items':native_video_registry(runtime)}
+
     @app.get('/accounts/workflows')
     def workflows(request: Request):
         user(request)
@@ -843,7 +856,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
                 alias = config.get('apiNames', {}).get(key, key)
                 if alias not in values:
                     continue
-                if field in ('prompt', 'text', 'positive') and not prompt:
+                if (field in ('prompt', 'text', 'positive') or alias=='prompt') and not prompt:
                     prompt = values[alias]
                 if field.startswith('ref_image_') or field == 'image':
                     if values[alias]:
@@ -864,7 +877,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
                 except (TypeError,ValueError,ZeroDivisionError):raise HTTPException(422,'画幅参数不正确') from None
             try:
                 context=body.get('canvas_context') or {}
-                if not isinstance(context,dict) or set(context)-{'project_id','scene_id','script_id','asset_key'}:raise HTTPException(422,'画布关联格式不正确')
+                if not isinstance(context,dict) or set(context)-{'project_id','scene_id','script_id','asset_key','skip_continuity'}:raise HTTPException(422,'画布关联格式不正确')
                 model = Generation(workflow_id=plan['id'], prompt=prompt, image=image, images=[images.get(index,'') for index in range(max(images,default=-1)+1)], seconds=seconds, **options, **context,
                                    idempotency_key=body.get('idempotency_key') or body.get('client_id') or secrets.token_hex(16))
             except ValueError:

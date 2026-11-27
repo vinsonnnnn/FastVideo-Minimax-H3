@@ -15,6 +15,7 @@ VIDEO_DURATION = {
     'API-U00-闹闹版_s': '259:seconds',
     'API-U06V9-9图3音': '3892:seconds',
     'API-U22-9图3音': '403:seconds',
+    'API-U24-文武双修': '27:value',
     'API-U30': '259:seconds',
     'API-U06-9图版API-V5': '132:value',
     'API-U08': '8:value',

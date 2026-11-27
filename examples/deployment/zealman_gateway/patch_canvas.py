@@ -148,4 +148,130 @@ def patch_canvas(source):
                             'function hn(e,n,t=32){const i=dn(e);if(Number(n)===.4){'
                             'if(i.key==="4:3 (Standard)")return{width:640,height:480};'
                             'if(i.key==="3:4 (Portrait Standard)")return{width:480,height:640}}const ')
-    return patch_canvas_text(source)
+    return patch_video_revision(patch_canvas_text(source))
+
+
+def patch_video_revision(source):
+    def replace(old, new):
+        nonlocal source
+        if source.count(old)!=1:
+            raise ValueError('Video canvas integration changed: '+old)
+        source=source.replace(old,new)
+
+    replace('className:"h3-wf-name-text",children:qn(e)',
+            'className:"h3-wf-name-text",children:[qn(e),e.new?" · 新":"",'
+            'e.id===x(window.lichtvRecentWorkflowKey||"lichtv-recent-workflow","")?" · 最近使用":"",e.status?" · "+e.status:""]')
+    replace('nodes:[{id:ks(),type:"api",x:32,y:24,status:"idle",folderName:"1"}]',
+            'nodes:[{id:ks(),type:"api",x:32,y:24,status:"idle",folderName:"1",api:{workflowId:Zn().id}}]')
+    # Bootstrap from the public dispatch registry. The inline presets only
+    # keep old drafts readable when the registry request cannot be reached.
+    first=source.index('Rn=[{')
+    end=source.index('],Kn=Rn[0]',first)+1
+    source=source[:first]+'Rn=(window.lichtvVideoWorkflows?.length?window.lichtvVideoWorkflows:'+source[first+3:end]+')'+source[end:]
+    replace('function Zn(){const e=Gn(qe().workflowId)',
+            'function Zn(){const e=Gn(x(window.lichtvRecentWorkflowKey||"lichtv-recent-workflow",""))||Gn(qe().workflowId)')
+    replace('className:"h3-wf-label",children:w','className:"h3-wf-label",children:[w,g?.new?" · 新":""]')
+    replace('title:a.note})),"mirror"===a.provider',
+            'title:a.note})),a.note?n.jsx("small",{className:"lc-workflow-use",children:a.note}):null,"mirror"===a.provider')
+    replace('const r=Boolean(o?.success),a=String(o?.prompt_id',
+            'if(o?.success)M(window.lichtvRecentWorkflowKey||"lichtv-recent-workflow",e);const r=Boolean(o?.success),a=String(o?.prompt_id')
+
+    helper=r"""
+const lcVideoState=new S({}),lcErrors=new Map();
+const lcLockCopy="人物在戏台上完成武松打虎的演绎，动态自然生动，伴有镜头切换。";
+function lcRefreshVideoState(project){
+  return fetch("/studio-api/production/projects/"+encodeURIComponent(project)+"/continuity-status",{cache:"no-store"})
+    .then(response=>response.ok?response.json():null)
+    .then(data=>{if(data&&window.__LICHTV_CANVAS_PROJECT__?.id===project)lcVideoState.set(data.items)})
+    .catch(()=>{});
+}
+function lcSourceButton(source,submit=false){
+  const card=[...document.querySelectorAll("[data-node-id]")].find(el=>el.dataset.nodeId===source);
+  if(!card)return;
+  card.scrollIntoView({block:"nearest",inline:"nearest"});
+  const button=card.querySelector("[data-lc-generate] button");
+  if(submit&&button&&!button.disabled)button.click();
+  else if(button&&!button.disabled)button.focus();
+  else window.lichtvPromptError("已定位来源镜头，请检查来源卡片的提示词和参考素材");
+}
+function lcUserError(path,status,raw){
+  let detail;try{detail=JSON.parse(raw).detail}catch{}
+  if(status===401)return "登录已失效，请重新登录后提交";
+  if(status===403&&typeof detail!=="string")return "当前账号无权使用这个接口，请检查登录状态与权限";
+  const summary=typeof detail==="string"?detail:detail?.message;
+  if(!summary)return "提交未通过校验，请检查提示词、素材和生成参数";
+  if(lcErrors.size>=30)lcErrors.delete(lcErrors.keys().next().value);
+  lcErrors.set(summary,{status,path,raw,source:detail?.source_id});
+  return summary;
+}
+"""
+    replace('function Gn(e){',helper+'function Gn(e){')
+    replace('n&&Rn.find(e=>Wn(e.id)===n)', 'n&&(window.lichtvVideoWorkflows||Rn).find(e=>Wn(e.id)===n)')
+    replace('()=>Rn.filter(e=>!e.interpolate&&!e.subtitle&&!e.migrate),[]',
+            '()=>(window.lichtvVideoWorkflows||Rn).filter(e=>!e.interpolate&&!e.subtitle&&!e.migrate),[window.lichtvVideoWorkflows]')
+
+    replace('if(!t.ok){const e=(new TextDecoder).decode(i.slice(0,400));throw new Pi',
+            'if(!t.ok){const e=(new TextDecoder).decode(i.slice(0,1200));if(t.status>=400&&t.status<500)throw new Pi(lcUserError(n,t.status,e),t.status);throw new Pi')
+    replace('children:z}),n.jsx("button",{type:"button",className:"h3-link",onClick:()=>{Z(z,"已复制错误信息")}',
+            'children:[z,lcErrors.get(z)?n.jsxs("details",{children:[n.jsx("summary",{children:"查看详情"}),'
+            'n.jsx("pre",{children:lcErrors.get(z).status+" "+lcErrors.get(z).path+"\\n"+lcErrors.get(z).raw})]}):null]}),'
+            'lcErrors.get(z)?.source?n.jsx("button",{type:"button",className:"h3-link",onClick:()=>lcSourceButton(lcErrors.get(z).source,true),children:"提交来源镜头"}):null,'
+            'lcErrors.get(z)?.source?n.jsx("button",{type:"button",className:"h3-link",onClick:()=>window.lichtvOneClick?.(),children:"改用一键制作"}):null,'
+            'n.jsx("button",{type:"button",className:"h3-link",onClick:()=>{Z(lcErrors.get(z)?.raw||z,"已复制错误信息")}')
+    replace('},[t.id]);const s=e.useRef(null)',
+            '},[t.id]);e.useEffect(()=>{lcVideoState.set({});lcRefreshVideoState(t.id);'
+            'const timer=setInterval(()=>lcRefreshVideoState(t.id),5000);return()=>clearInterval(timer)},[t.id]);const s=e.useRef(null)')
+    replace('onClearMaterials:p,expand:f},g)',
+            'onClearMaterials:p,expand:f,referenceLock:lcLocked,onReferenceLock:lcToggle},g)')
+    replace('children:"配置 Skill"}),!m&&',
+            'children:"配置 Skill"}),lcToggle?n.jsx("button",{type:"button",className:"h3-link lc-fixed-skill",'
+            '"aria-pressed":Boolean(lcLocked),title:lcLocked?"点击解锁后可替换图片":"保留参考图和文案原文，锁定后再生成",'
+            'onClick:lcToggle,children:lcLocked?"参考图已锁定 · 解锁":"参考图锁定 · 文案驱动"}):null,!m&&')
+    replace('onHistoryChange:x,attachmentsVersion:N}',
+            'onHistoryChange:x,attachmentsVersion:N,placeholder:lcLocked?lcLockCopy:undefined}')
+    replace('placeholder:"代码视图直接编辑标签原文。切回「标签」后恢复芯片。@ 菜单只在标签视图里出现。"',
+            'placeholder:lcLocked?lcLockCopy:"代码视图直接编辑标签原文。切回「标签」后恢复芯片。@ 菜单只在标签视图里出现。"')
+    replace('onBundleChange:m,promptExpand:p}){const f=',
+            'onBundleChange:m,promptExpand:p,referenceLock:lcLocked,onReferenceLock:lcToggle,videoState:lcState}){const f=')
+    replace('bundle:g?void 0:Pc(e),onBundleChange:',
+            'bundle:g?void 0:Pc(e),referenceLock:e.reference_lock===true,onReferenceLock:g||f?void 0:()=>{'
+            'if(!e.reference_lock&&!Pc(e).images.some(Boolean)){window.lichtvPromptError("请先放入至少一张参考图");return}'
+            'v(old=>({...old,reference_lock:!old.reference_lock}))},'
+            'videoState:$(lcVideoState)[e.id],onBundleChange:')
+    # Read the state store at the card component's top level, including when collapsed.
+    anchor=source.index('const Ed=i.memo(')
+    i=source.index('return n.jsxs("article",{"data-node-id":e.id',anchor)
+    source=source[:i]+'const lcState=$(lcVideoState)[e.id];'+source[i:]
+    replace('videoState:$(lcVideoState)[e.id]', 'videoState:lcState')
+    replace('const t="function"==typeof e?e(Pc(n)):e;return{...n,images:t.images,audios:t.audios,videos:t.videos,prompt:t.prompt}',
+            'const t="function"==typeof e?e(Pc(n)):e;const images=n.reference_lock?Pc(n).images:t.images;'
+            'return{...n,images,audios:t.audios,videos:t.videos,prompt:t.prompt}')
+    replace('def:S,images:g.images,audios:g.audios,onOpenSettings:t,onClearMaterials:g.images.some(Boolean)||g.audios.some(Boolean)?',
+            'def:S,images:g.images,audios:g.audios,onOpenSettings:t,referenceLock:lcLocked,onReferenceLock:lcToggle,'
+            'onClearMaterials:!lcLocked&&(g.images.some(Boolean)||g.audios.some(Boolean))?')
+    replace('n.jsx("div",{className:"h3-compose",children:',
+            'n.jsx("div",{className:"h3-compose","data-lc-generate":true,children:')
+    replace('disabled:Boolean(W)||!he,onClick:',
+            'disabled:Boolean(W)||!he||(lcLocked&&(!S.images||!b.trim()||!ue))||(["missing","retry"].includes(lcState?.state)&&!ue),onClick:')
+    replace('type:"checkbox",checked:Boolean(e.continuity?.enabled),onChange:',
+            'type:"checkbox",disabled:Boolean(e.reference_lock),checked:Boolean(e.continuity?.enabled),onChange:')
+    replace('n.jsx("select",{value:e.continuity?.frame||"last",onChange:',
+            'n.jsx("select",{disabled:Boolean(e.reference_lock),value:e.continuity?.frame||"last",onChange:')
+    replace('disabled:!e.continuity?.enabled,onClick:', 'disabled:!e.continuity?.enabled||e.reference_lock,onClick:')
+    replace('className:"h3-btn fp-launch",onClick:', 'className:"h3-btn fp-launch",disabled:Boolean(e.reference_lock),onClick:')
+    replace('n.jsx("small",{children:"构图参考 · 占1个图片槽"})',
+            'n.jsx("small",{children:"构图参考 · 占1个图片槽"}),'
+            'lcState?.source_id?n.jsx("button",{type:"button",className:"h3-btn",onClick:()=>lcSourceButton(lcState.source_id),'
+            'children:"来源："+lcState.source_title+" · "+({ready:"参考帧就绪",done:"已生成视频",queued:"已提交",missing:"未提交",retry:"需重跑"}[lcState.state]||"")}):null,'
+            '["missing","retry"].includes(lcState?.state)?n.jsxs("div",{className:"lc-continuity-repair",children:['
+            'n.jsx("small",{children:Pc(e).images.some(Boolean)?"来源未就绪，可用现有参考图单镜生成":"还差一步：提交来源镜头，或关闭接续单镜生成"}),'
+            'lcState.source_id?n.jsx("button",{type:"button",className:"h3-btn",onClick:()=>lcSourceButton(lcState.source_id,true),children:"提交来源镜头"}):null,'
+            'n.jsx("button",{type:"button",className:"h3-btn",onClick:()=>window.lichtvOneClick?.(),children:"改用一键制作"})]}):null')
+    replace('n.jsxs("div",{className:"cv-studio",children:[i?null:n.jsx("aside"',
+            'e.reference_lock?n.jsxs("div",{className:"lc-fixed-indicator",children:['
+            'n.jsx("strong",{children:"已锁定 · "+Pc(e).images.map((img,index)=>img?"图"+(index+1):"").filter(Boolean).join("、")}),'
+            'n.jsx("span",{children:" 解锁后可更换参考图，切换工作流不会解除锁定。"}),'
+            'lcState?.consistency?n.jsx("small",{children:"参考图一致度："+lcState.consistency.level+"（"+lcState.consistency.method+"）"+'
+            '(lcState.consistency.level==="低"?"，可补充参考图或尝试其他工作流。":"")}):null]}):null,'
+            'n.jsxs("div",{className:"cv-studio",children:[i?null:n.jsx("aside"')
+    return source

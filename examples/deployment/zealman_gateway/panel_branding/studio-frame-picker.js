@@ -14,7 +14,7 @@ export function installFramePicker({modal,toast}){
    const source=items[Number(form.elements.source.value)];if(!uploaded&&!source)throw Error('请选择已完成的视频或上传图片');
    const video=dialog.querySelector('video');const timestamp=Number(form.elements.time.value);if(!uploaded&&(!Number.isFinite(video.duration)||video.duration<=0))throw Error('视频尚未加载完成，请稍候');
    const link=uploaded?{enabled:true,frame:'upload',reference_asset_id:uploaded}:{enabled:true,frame:'at',source_node_id:source.scene_id,source_job_id:source.job_id,timestamp};
-   await request(base+'/continuity',send(link,'PUT'),sendMutation);const data=await request(base+'/prepare-reference',send({}),sendMutation);await onSaved?.(data.project);window.dispatchEvent(new CustomEvent('lichtv:reference-saved',{detail:{projectId,nodeId}}));toast('参考帧已保存，可继续编辑或生成');
+   const data=await request(base+'/select-reference',send(link),sendMutation);await onSaved?.(data.project);window.dispatchEvent(new CustomEvent('lichtv:reference-saved',{detail:{projectId,nodeId}}));toast('参考帧已保存，可继续编辑或生成');
   });
   const video=dialog.querySelector('video'),slider=dialog.querySelector('[name=time]'),label=dialog.querySelector('output'),mode=dialog.querySelector('[data-fp-mode]'),preview=dialog.querySelector('.fp-upload img');
   function selectVideo(){uploaded=null;preview.hidden=true;mode.textContent='当前使用视频选帧';}

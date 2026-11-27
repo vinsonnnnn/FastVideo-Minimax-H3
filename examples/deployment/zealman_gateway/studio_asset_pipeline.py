@@ -174,6 +174,50 @@ def workflow_group(plan):
     return next((label for label,prefixes in WORKFLOW_GROUPS if plan['id'].startswith(prefixes)), '其他图像工作流')
 
 
+
+VIDEO_LABELS = {
+    'API-U00-闹闹版_s': ('U00 · H3 多参考', '多主体、服饰和场景同框'),
+    'API-U06V9-9图3音': ('U06 · H3 多参考', '多主体同框与复杂动作'),
+    'API-U22-9图3音': ('U22 · H3 多参考', '多参考镜头与音画生成'),
+    'API-U24-文武双修': ('U24 · 文武双修 T8', '适合文戏与动作混合的镜头'),
+    'API-U30': ('U30 · H3 多参考', '场景和角色的多参考镜头'),
+    'API-U08': ('U08 · H3 多参考二采', '适合需要二次采样精修的镜头'),
+    'API-U32': ('U32 · H3 多参考', '多参考动作镜头'),
+    'API-U06-9图版API-V5': ('U06V5 · H3 多图参考', '多张角色、服饰和场景图'),
+    'API-U03-minimax_h3_light2v-文生视频加速版API-V2': ('U03 · H3 文生视频加速', '仅凭文案生成，适合快速试镜'),
+    'API-U03-minimax_h3_文生视频基础版API-V2': ('U03 · H3 文生视频基础', '纯文案生成的基础档'),
+}
+
+
+def native_video_registry(runtime):
+    catalog={plan['id']:plan for plan in runtime.catalog}
+    details={item['id']:item for item in workflow_details(runtime) if item['credits_per_second']}
+    nodes=runtime.fleet.snapshot()['nodes']
+    ordered=[key for key in VIDEO_LABELS if key in details] + [key for key in details if key not in VIDEO_LABELS]
+    entries=[]
+    for key in ordered:
+        plan, info=catalog[key],details[key]
+        config=plan['workflow_template']['_api_config']
+        fields={k.rsplit(':',1)[1]:config.get('apiNames',{}).get(k,k.rsplit(':',1)[1])
+                for k,on in config['enabledParams'].items() if on}
+        duration=plan['duration_key']
+        label,use=VIDEO_LABELS.get(key,(info['title'],info['description']))
+        images=info['reference_slots']
+        entry={'id':key,'provider':'mirror','label':label,'note':use,'status':info['status'],
+               'machines':[n['id'] for n in nodes if n['enabled'] and key in n['workflows']],
+               'new':key=='API-U24-文武双修','images':images,'requireImage':plan['reference_required'],
+               'audios':0,'videos':0,'durationDefault':5,'durationOptions':list(range(1,16)),
+               'durationKey':config.get('apiNames',{}).get(duration,duration.rsplit(':',1)[1]),
+               'megapixelsOptions':list(info['video_qualities']),'megapixelsDefault':.4,
+               'megapixelsLabel':'基础分辨率','sizeMultiple':32}
+        if 'aspect_ratio' in fields:
+            entry.update(sizeMode='aspect',aspectKey=fields['aspect_ratio'],megapixelsKey=fields.get('megapixels'))
+        else:
+            entry.update(sizeMode='wh',widthKey='param_4',heightKey='param_5')
+        entries.append(entry)
+    return entries
+
+
 def workflow_details(runtime):
     from statistics import median
     from studio_accounts import video_qualities
