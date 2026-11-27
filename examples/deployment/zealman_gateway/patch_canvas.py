@@ -129,7 +129,7 @@ def patch_canvas(source):
     # Keep the original per-node queue and result rendering, with one action
     # to enqueue all configured shots, including offscreen/parked cards.
     marker='n.jsxs("div",{className:"cv-bar",children:['
-    batch='''n.jsx("button",{type:"button",className:"h3-btn lc-batch-start",onClick:async()=>{try{await window.lichtvCanvasDraft?.checkpoint();const shots=_.current.filter(node=>node.type==="api");if(!shots.length||shots.length>20)throw new Error("每次批量请选择1–20个视频节点；更多镜头请拆分项目");const snapshots=shots.map(node=>{const api=$s(v==="global"?N:node.api),wf=Gn(api.workflowId),media=Pc(node);if(!wf)throw new Error("请选择已开放的H3工作流");if(!media.prompt.trim())throw new Error("请为每个镜头填写描述");if(wf.requireImage&&!media.images.some(Boolean)&&!node.continuity?.enabled)throw new Error("部分图生视频镜头缺少参考图");if(ba(node.id))throw new Error("部分镜头已在队列中，请等待完成");return{...dt(api,wf),...media,workflowId:wf.id,ownerId:node.id,clipNo:node.clipNo,folderName:node.folderName,canvasContext:{project_id:t.id,script_id:t.script_id,scene_id:node.id}}});const cost=snapshots.reduce((total,shot)=>total+2*Number(shot.duration||5),0);const response=await fetch("/studio-api/accounts/me"),account=await response.json();if(!response.ok)throw new Error("请重新登录");if(account.user.credits<cost)throw new Error("积分不足，本次预计消耗"+cost+"积分");if(!window.confirm("批量生成 "+shots.length+" 个镜头，预计消耗 "+cost+" 积分。按队列逐镜头生成，失败退回积分。请保持画布页面打开。"))return;let count=0;for(const snapshot of snapshots){const result=ya(snapshot,"host-self");if(!result.ok)throw new Error("已入队"+count+"个镜头；"+result.reason);count++}X("已将"+count+"个镜头加入画布队列，逐镜头生成","success",6000)}catch(error){X(error.message||"批量提交失败","warn",6000)}},children:"批量生成全部镜头"}),n.jsx("span",{className:"lc-batch-price",children:"2积分 / 视频秒"}),n.jsx("span",{className:"lc-save-status",role:"status",children:"等待编辑"}),n.jsx("button",{className:"h3-btn",onClick:()=>window.lichtvCanvasDraft?.history(),children:"草稿与历史"}),'''
+    batch='''n.jsx("button",{type:"button",className:"h3-btn lc-batch-start",onClick:async()=>{try{await window.lichtvCanvasDraft?.checkpoint();const shots=_.current.filter(node=>node.type==="api");if(!shots.length||shots.length>20)throw new Error("每次批量请选择1–20个视频节点；更多镜头请拆分项目");const snapshots=shots.map(node=>{const api=$s(v==="global"?N:node.api),wf=Gn(api.workflowId),media=Pc(node);if(!wf)throw new Error("请选择已开放的H3工作流");if(!media.prompt.trim())throw new Error("请为每个镜头填写描述");if(wf.requireImage&&!media.images.some(Boolean)&&!node.continuity?.enabled)throw new Error("部分图生视频镜头缺少参考图");if(ba(node.id))throw new Error("部分镜头已在队列中，请等待完成");return{...dt(api,wf),...media,workflowId:wf.id,referenceLock:node.reference_lock===true,ownerId:node.id,clipNo:node.clipNo,folderName:node.folderName,canvasContext:{project_id:t.id,script_id:t.script_id,scene_id:node.id}}});const cost=snapshots.reduce((total,shot)=>total+2*Number(shot.duration||5),0);const response=await fetch("/studio-api/accounts/me"),account=await response.json();if(!response.ok)throw new Error("请重新登录");if(account.user.credits<cost)throw new Error("积分不足，本次预计消耗"+cost+"积分");if(!window.confirm("批量生成 "+shots.length+" 个镜头，预计消耗 "+cost+" 积分。按队列逐镜头生成，失败退回积分。请保持画布页面打开。"))return;let count=0;for(const snapshot of snapshots){const result=ya(snapshot,"host-self");if(!result.ok)throw new Error("已入队"+count+"个镜头；"+result.reason);count++}X("已将"+count+"个镜头加入画布队列，逐镜头生成","success",6000)}catch(error){X(error.message||"批量提交失败","warn",6000)}},children:"批量生成全部镜头"}),n.jsx("span",{className:"lc-batch-price",children:"2积分 / 视频秒"}),n.jsx("span",{className:"lc-save-status",role:"status",children:"等待编辑"}),n.jsx("button",{className:"h3-btn",onClick:()=>window.lichtvCanvasDraft?.history(),children:"草稿与历史"}),'''
     if source.count(marker)!=1:raise ValueError('Canvas toolbar changed')
     context_badge = ('n.jsx("span",{className:"lc-canvas-context",title:"当前项目与风格",'
                      'children:[t.title,t.visual_style?.name||"风格未设置",t.script_id?"已关联剧本":""].filter(Boolean).join(" · ")}),')
@@ -163,6 +163,16 @@ def patch_video_revision(source):
             'e.id===x(window.lichtvRecentWorkflowKey||"lichtv-recent-workflow","")?" · 最近使用":"",e.status?" · "+e.status:""]')
     replace('nodes:[{id:ks(),type:"api",x:32,y:24,status:"idle",folderName:"1"}]',
             'nodes:[{id:ks(),type:"api",x:32,y:24,status:"idle",folderName:"1",api:{workflowId:Zn().id}}]')
+    replace('const i=s.remotePromptId,o=function(e){return/缺少键：',
+            'const i=s.remotePromptId,o=lcErrors.has(t)||function(e){return/缺少键：')
+    replace('i.interpolate||i.subtitle||i.migrate||(l.prompt=function(e)',
+            't.referenceLock||i.interpolate||i.subtitle||i.migrate||(l.prompt=function(e)')
+    replace('workflowId:S.id,prompt:S.subtitle?"":b,title:t',
+            'workflowId:S.id,referenceLock:lcLocked,prompt:S.subtitle?"":b,title:t')
+    replace('workflowId:n.id,prompt:String(e.prompt||""),images:Array.isArray(e.images)',
+            'workflowId:n.id,referenceLock:e.referenceLock===true,canvasContext:e.canvasContext,prompt:String(e.prompt||""),images:Array.isArray(e.images)')
+    replace('K=a&&!t&&!I&&!B;return n.jsxs("div",{className:`h3-stage',
+            'K=a&&!t&&!I&&!B&&!z;return n.jsxs("div",{className:`h3-stage')
     # Bootstrap from the public dispatch registry. The inline presets only
     # keep old drafts readable when the registry request cannot be reached.
     first=source.index('Rn=[{')
@@ -196,10 +206,9 @@ function lcSourceButton(source,submit=false){
 }
 function lcUserError(path,status,raw){
   let detail;try{detail=JSON.parse(raw).detail}catch{}
-  if(status===401)return "登录已失效，请重新登录后提交";
-  if(status===403&&typeof detail!=="string")return "当前账号无权使用这个接口，请检查登录状态与权限";
-  const summary=typeof detail==="string"?detail:detail?.message;
-  if(!summary)return "提交未通过校验，请检查提示词、素材和生成参数";
+  const summary=status===401?"登录已失效，请重新登录后提交":
+    (typeof detail==="string"?detail:detail?.message)||
+    (status===403?"当前账号无权使用这个接口，请检查登录状态与权限":"提交未通过校验，请检查提示词、素材和生成参数");
   if(lcErrors.size>=30)lcErrors.delete(lcErrors.keys().next().value);
   lcErrors.set(summary,{status,path,raw,source:detail?.source_id});
   return summary;
