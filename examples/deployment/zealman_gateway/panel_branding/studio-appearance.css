@@ -1,0 +1,355 @@
+/* LichTV color system. Layout and media treatment remain in component styles. */
+html.liancheng-creator {
+  color-scheme: dark;
+  --lc-page-start: #10292d;
+  --lc-page-mid: #121b2c;
+  --lc-page-end: #2a1d21;
+  --lc-page-floor: #080e16;
+  --lc-shade: #080e16c9;
+  --lc-panel-start: #1c333b;
+  --lc-panel-end: #252631;
+  --lc-canvas-start: #10262d;
+  --lc-canvas-end: #1d1d28;
+  --lc-sunken: #101d27;
+  --lc-fill: #21323c;
+  --lc-hover: #2e4550;
+  --lc-select-start: #294a47;
+  --lc-select-end: #39403a;
+  --lc-accent-start: #9ce3d0;
+  --lc-accent-end: #e2c49e;
+  --lc-on-accent: #14282b;
+  --lc-ink: #f0f6f6;
+  --lc-muted: #b1c2c9;
+  --lc-placeholder: #a8bac4;
+  --lc-disabled: #869ba7;
+  --lc-line: #425562;
+  --lc-line-strong: #708b98;
+  --lc-focus: #9bddcd;
+  --lc-grid: #8fc9d044;
+  --lc-shadow: #03091085;
+  --lc-overlay: #03090ebc;
+  --lc-danger: #ffc2b7;
+  --lc-danger-fill: #422b31;
+}
+
+html.liancheng-creator[data-lichtv-theme="light"] {
+  color-scheme: light;
+  --lc-page-start: #d9eee9;
+  --lc-page-mid: #e1e8f1;
+  --lc-page-end: #f2e5d8;
+  --lc-page-floor: #eef2f2;
+  --lc-shade: #eef2f29c;
+  --lc-panel-start: #fbfefd;
+  --lc-panel-end: #edf0f4;
+  --lc-canvas-start: #deeeea;
+  --lc-canvas-end: #eee8e6;
+  --lc-sunken: #f8fbfc;
+  --lc-fill: #e5ecee;
+  --lc-hover: #d5e2e6;
+  --lc-select-start: #cae9e2;
+  --lc-select-end: #e9dfce;
+  --lc-accent-start: #276e65;
+  --lc-accent-end: #77583f;
+  --lc-on-accent: #ffffff;
+  --lc-ink: #122b35;
+  --lc-muted: #435b66;
+  --lc-placeholder: #485e68;
+  --lc-disabled: #566872;
+  --lc-line: #a8b9bf;
+  --lc-line-strong: #63858c;
+  --lc-focus: #276a60;
+  --lc-grid: #39616e38;
+  --lc-shadow: #2347542a;
+  --lc-overlay: #1729338c;
+  --lc-danger: #8c3035;
+  --lc-danger-fill: #f8e4e1;
+}
+
+html.liancheng-creator {
+  --lc-page: linear-gradient(180deg, transparent 0%, var(--lc-shade) 72%, var(--lc-page-floor) 100%),
+             linear-gradient(90deg, var(--lc-page-start) 0%, var(--lc-page-mid) 52%, var(--lc-page-end) 100%);
+  --lc-panel: linear-gradient(145deg, var(--lc-panel-start) 0%, var(--lc-panel-end) 100%);
+  --lc-selected: linear-gradient(115deg, var(--lc-select-start) 0%, var(--lc-select-end) 100%);
+  --lc-accent: linear-gradient(110deg, var(--lc-accent-start) 0%, var(--lc-accent-end) 100%);
+  --lc-canvas: linear-gradient(105deg, var(--lc-canvas-start) 0%, var(--lc-canvas-end) 100%);
+  --st-bg: var(--lc-page-floor);
+  --st-panel: var(--lc-fill);
+  --st-text: var(--lc-ink);
+  --st-soft: var(--lc-muted);
+  --st-line: var(--lc-line);
+  --st-purple: var(--lc-focus);
+  --studio-bg: var(--lc-page-floor);
+  --studio-surface: var(--lc-panel-start);
+  --studio-border: var(--lc-line);
+  --studio-ink: var(--lc-ink);
+  --studio-muted: var(--lc-muted);
+  --studio-accent: var(--lc-focus);
+  --studio-tint: var(--lc-fill);
+  --color-primary: var(--lc-focus);
+  --color-border: var(--lc-line);
+  --color-surface: var(--lc-panel-start);
+  --color-text: var(--lc-ink);
+  --color-text-secondary: var(--lc-muted);
+  --ws-panel: var(--lc-panel-start);
+  --ws-line: var(--lc-line);
+  --ws-mint: var(--lc-accent-start);
+  --ws-mint-ink: var(--lc-on-accent);
+}
+
+/* Frame and navigation. One continuous background beneath both workbenches. */
+html.liancheng-creator body {
+  background-color: var(--lc-page-floor) !important;
+  background-image: var(--lc-page) !important;
+  background-attachment: fixed;
+  color: var(--lc-ink);
+}
+html.liancheng-creator #studio-surface,
+html.liancheng-creator body.studio-native #root,
+html.liancheng-creator body.studio-native main {
+  background: transparent !important;
+}
+html.liancheng-creator #studio-sidebar {
+  background: var(--lc-panel) !important;
+  border-color: var(--lc-line) !important;
+  color: var(--lc-ink);
+}
+html.liancheng-creator #st-announcement {
+  background: var(--lc-selected);
+  color: var(--lc-ink);
+  border-bottom: 1px solid var(--lc-line);
+}
+html.liancheng-creator :is(.st-topbar, .st-home-footer, #studio-sidebar footer, .ws-editor-footer, .ws-writing-bar) {
+  border-color: var(--lc-line);
+}
+html.liancheng-creator :is(.st-brand, .st-home-footer .st-text-button, .st-section-heading h2, .st-feature-title,
+                            .ws-heading h1, .ws-panel-title h2, .ws-reader-header h2, .ws-hero-copy h1, .ws-empty h3,
+                            .va-detail h2, .lb-card-body h3, .rv-release h3, .st-search-results strong) {
+  color: var(--lc-ink);
+}
+html.liancheng-creator :is(.st-brand strong span, .st-nav-more, .st-sidebar-version, .st-release-button, .st-nav-label,
+                            .st-page-heading p, .st-section-note, .st-feature-desc, .st-project-meta>span,
+                            .ws-hero-copy p, .ws-hero-footnote, .ws-heading p, .ws-helper, .ws-label, .ws-empty p, .ws-list-empty,
+                            .ws-reader-header p, .ws-editor-tip, .ws-soft, .ws-eyebrow, .ws-dropzone span,
+                            .ws-document small, .ws-flow small, .ws-flow-number, .ws-flow-icon, .st-process>button small,
+                            .ws-dialog-intro, .ws-model-groups button small, .ws-model-list>button small,
+                            .ws-tag, .ws-video-card>small, .ws-flow-source, .ws-skill-badge, .st-dialog-note,
+                            .st-search-results small, .st-field, .st-empty, .rv-release li, .rv-release p,
+                            .va-categories small, .va-detail small, .va-card-body p, .lb-card-body p,
+                            .lb-reference small, .dc-style small, .dc-selected-style span, .dc-inline-picker summary,
+                            .mb-heading p, .mb-note, .mb-balance p, .mb-balance span, .mb-packages small,
+                            .mb-table-wrap small, .mb-queue-info p, .mb-jobs p, .mb-status, .mb-empty,
+                            .co-channel small, .co-note, .co-payment p, .fp-upload small, .pd-shot-refs small,
+                            .pd-save-state, .dc-run p, .ca-section p, .lc-save-status, .nc-node small, .nc-palette small, .nc-stats, .nc-status) {
+  color: var(--lc-muted);
+}
+html.liancheng-creator :is(.st-brand-mark, .ws-button.ws-primary, .st-button-white, .st-create-plus,
+                            .h3-btn-primary, #st-announcement [data-action="announcement-start"]) {
+  background: var(--lc-accent);
+  border-color: transparent;
+  color: var(--lc-on-accent);
+}
+html.liancheng-creator :is(.ws-button.ws-primary, .st-button-white, .h3-btn-primary):hover:not(:disabled) {
+  box-shadow: inset 0 0 0 2px var(--lc-focus), 0 2px 12px var(--lc-shadow);
+}
+
+/* Shared surfaces by role. This also covers account, production and tool pages. */
+html.liancheng-creator :is(.ws-home-hero, .ws-panel, .st-create-canvas, .st-project-card, .st-tool, .st-developer article,
+                            .va-card, .va-categories, .va-detail, .lb-composer, .lb-card, .dc-style, .dc-selected-style,
+                            .mb-balance, .mb-create-grid form, .mb-queue-info, .mb-jobs article, .mb-review,
+                            .co-package, .ca-scene, .ca-assets article, .nc-library, .nc-node, .ws-video-card,
+                            dialog.st-dialog, .st-dialog.ws-model-modal, .st-dialog-feedback) {
+  background: var(--lc-panel);
+  border-color: var(--lc-line);
+  color: var(--lc-ink);
+}
+html.liancheng-creator .ws-home-hero {
+  background: radial-gradient(ellipse at 85% 30%, color-mix(in srgb, var(--lc-focus) 16%, transparent), transparent 58%), var(--lc-panel);
+}
+html.liancheng-creator :is(.st-dialog, .nc-node, .ws-home-hero) {
+  box-shadow: 0 14px 38px var(--lc-shadow);
+}
+html.liancheng-creator .st-dialog::backdrop { background: var(--lc-overlay); }
+html.liancheng-creator :is(.st-project-thumb, .st-tool-icon, .st-top-badge, .st-search-trigger, .st-connection,
+                            .mb-account.st-avatar, .st-sidebar-status, .st-rail-toggle, .lc-appearance-toggle,
+                            .ws-tag, .ws-green, .ws-segment, .ws-document, .ws-flow, .ws-flow>button,
+                            .pd-flow button, .st-process>button, .ws-model-groups button, .ws-model-list>button,
+                            .lb-toolbar button, .lb-categories button, .dc-style-tabs button, .va-categories>button,
+                            .va-filters>button, .mb-packages button, .co-channel, .dc-progress span,
+                            .nc-palette button, .nc-node button:not(.ws-button):not(.nc-port), .nc-upload,
+                            .dc-continuity, .pd-reference, .lc-fixed-indicator, .st-search-results button,
+                            .ws-button:not(.ws-primary), .nc-stats, .ws-empty-icon, #studio-mobile-menu) {
+  background: var(--lc-fill);
+  border-color: var(--lc-line);
+  color: var(--lc-ink);
+}
+html.liancheng-creator :is(.st-nav-button, .st-page-heading h1, .ws-reference, .nc-toolbar, .st-search-field,
+                            .lb-composer textarea, .va-reference button, .va-history button, .ws-hero-link,
+                            .ws-hero-copy h1 em, .lc-canvas-context, .lc-workflow-use, .lc-continuity-repair,
+                            .mb-balance strong, .mb-estimate strong, .mb-queue-info>strong, .ws-empty-icon .st-icon) {
+  color: var(--lc-ink);
+}
+html.liancheng-creator :is(.st-nav-button, .st-project-card, .st-tool, .st-search-results button, .st-rail-toggle,
+                            .ws-button:not(.ws-primary), .ws-document, .ws-flow>button, .pd-flow button,
+                            .ws-model-groups button, .ws-model-list>button, .nc-palette button,
+                            .lc-appearance-toggle, .va-filters>button, .va-categories>button, .mb-packages button,
+                            .h3-settings-nav button):hover:not(:disabled) {
+  background: var(--lc-hover);
+  border-color: var(--lc-line-strong);
+  color: var(--lc-ink);
+}
+html.liancheng-creator :is(.st-nav-button.is-active, .ws-document.selected, .ws-segment button.selected, .pd-flow button.active,
+                            .ws-model-groups button.selected, .ws-model-list>button.selected, .dc-progress .current,
+                            .lb-toolbar button.active, .lb-categories button.active, .dc-style-tabs button.active,
+                            .va-categories button.active, .va-filters button.active, .co-channel:has(input:checked),
+                            .nc-node.is-selected, .h3-settings-nav button.is-on, .lc-fixed-skill[aria-pressed="true"]) {
+  background: var(--lc-selected);
+  border-color: var(--lc-line-strong);
+  color: var(--lc-ink);
+}
+html.liancheng-creator :is(.st-nav-button.is-active, .pd-flow button.active) {
+  box-shadow: inset 2px 0 var(--lc-focus);
+}
+html.liancheng-creator :is(.ws-dropzone, .ws-image-preview, .ws-image-ref-slot, .pd-asset-empty, .pd-img-fallback,
+                            .va-placeholder, .nc-thumb, .mb-ref-slot, .co-placeholder) {
+  background: var(--lc-sunken);
+  border-color: var(--lc-line-strong);
+  color: var(--lc-muted);
+}
+html.liancheng-creator :is(.ws-dropzone, .nc-thumb, .va-placeholder, .pd-asset-empty, .co-placeholder) { border-style: dashed; }
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog) :is(input:not([type="range"],[type="radio"],[type="checkbox"],[type="file"]), textarea, select),
+html.liancheng-creator :is(.h3-input, .h3-textarea, .h3-select, .h3-prompt-wrap, .h3-prompt-code) {
+  background-color: var(--lc-sunken);
+  border-color: var(--lc-line);
+  color: var(--lc-ink);
+}
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog, .h3-root) ::placeholder {
+  color: var(--lc-placeholder);
+  opacity: 1;
+}
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog, .h3-root) :is(button, a, input, select, textarea, [contenteditable]):focus-visible {
+  outline: 2px solid var(--lc-focus);
+  outline-offset: 2px;
+}
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog, .h3-root) :is(button, input, select, textarea):disabled {
+  background: var(--lc-sunken);
+  border-color: var(--lc-line);
+  color: var(--lc-disabled);
+  opacity: 1;
+  cursor: not-allowed;
+}
+html.liancheng-creator :is(.mb-error, .st-dialog-feedback.is-error, .co-payment .co-error, .h3-root .h3-stage-error) {
+  background: var(--lc-danger-fill);
+  color: var(--lc-danger);
+  border-color: var(--lc-danger);
+}
+html.liancheng-creator :is(.h3-stage-error .h3-link, .ws-remove-provider) { color: var(--lc-danger); }
+html.liancheng-creator :is(#studio-sidebar nav, #studio-surface, dialog.st-dialog, .ws-image-tasks-list, .nc-library, .h3-root, .h3-wf-pop) {
+  scrollbar-color: var(--lc-line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+/* High-specificity legacy surfaces still used by the editor and asset previews. */
+html.liancheng-creator #studio-surface :is(.ws-image-grid, .va-detail, .ws-video-library) {
+  background: var(--lc-panel);
+  border-color: var(--lc-line);
+}
+/* The upstream overlay applies !important to general aside and field selectors. */
+html.liancheng-creator #studio-surface aside {
+  background: var(--lc-panel) !important;
+  border-right-color: var(--lc-line) !important;
+  box-shadow: none !important;
+}
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog) :is(
+  input:not([type="range"],[type="radio"],[type="checkbox"],[type="file"]), textarea, select
+) {
+  background-color: var(--lc-sunken) !important;
+  border-color: var(--lc-line) !important;
+  color: var(--lc-ink) !important;
+}
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog) :is(input, textarea)::placeholder {
+  color: var(--lc-placeholder) !important;
+}
+html.liancheng-creator :is(#studio-sidebar, #studio-surface, dialog.st-dialog) :is(input, textarea, select):focus {
+  border-color: var(--lc-focus) !important;
+  box-shadow: none !important;
+}
+html.liancheng-creator .st-tool { border: 1px solid var(--lc-line); border-radius: 12px; padding: 8px 5px; }
+html.liancheng-creator .st-tool .st-tool-icon { box-shadow: none; }
+html.liancheng-creator .ws-inline-fields > .ws-button { min-height: 40px; align-self: start; }
+@media (max-width: 767px) {
+  html.liancheng-creator { overflow-x: clip; }
+  html.liancheng-creator #studio-sidebar { border-right-color: var(--lc-line); }
+}
+
+/* Adopt the same tokens inside the native canvas and its portaled menus. */
+html.liancheng-creator .h3-root {
+  --h3-bg-0: var(--lc-page-floor);
+  --h3-bg-1: var(--lc-sunken);
+  --h3-bg-2: var(--lc-panel-start);
+  --h3-bg-3: var(--lc-fill);
+  --h3-bg-4: var(--lc-hover);
+  --h3-border: var(--lc-line);
+  --h3-border-strong: var(--lc-line-strong);
+  --h3-border-hover: var(--lc-focus);
+  --h3-text: var(--lc-ink);
+  --h3-text-2: var(--lc-muted);
+  --h3-text-3: var(--lc-muted);
+  --h3-text-on-accent: var(--lc-on-accent);
+  --h3-accent: var(--lc-focus);
+  --h3-accent-hover: var(--lc-line-strong);
+  --h3-accent-active: var(--lc-fill);
+  --h3-accent-text: var(--lc-focus);
+  --h3-accent-soft: var(--lc-fill);
+  --h3-provider-mirror: var(--lc-focus);
+  --h3-danger: var(--lc-danger);
+}
+html.liancheng-creator :is(.nc-viewport, .h3-root .cv-board) {
+  background: radial-gradient(circle, var(--lc-grid) 1px, transparent 1px) 0 0 / 22px 22px, var(--lc-canvas);
+  border-color: var(--lc-line);
+}
+html.liancheng-creator .h3-root :is(.h3-app, .h3-topbar, .cv-bar, .cv-cast, .h3-statusbar, .cv-arrange-dock, .cv-minimap,
+                                    .cv-node, .cv-result, .h3-modal, .h3-picker, .h3-queue-pop, .h3-empty-card,
+                                    .h3-section-mirror, .h3-section-autodl, .h3-section-skill) {
+  background: var(--lc-panel);
+  border-color: var(--lc-line);
+  color: var(--lc-ink);
+}
+html.liancheng-creator .h3-root :is(.cv-node header, .cv-result header, .h3-toolbar, .h3-stage, .cv-studio, .h3-panel) {
+  background: var(--lc-fill);
+  border-color: var(--lc-line);
+  color: var(--lc-ink);
+}
+html.liancheng-creator .h3-root .h3-app { background: var(--lc-canvas); }
+html.liancheng-creator .h3-root .cv-node { box-shadow: 0 10px 30px var(--lc-shadow); }
+html.liancheng-creator .h3-root .cv-node.is-selected { border-color: var(--lc-focus); }
+html.liancheng-creator .h3-root :is(.h3-prompt, .h3-prompt-code, .h3-slot-num, .cv-cast-cell) { color: var(--lc-ink); }
+html.liancheng-creator .h3-root :is(.h3-section-title, .h3-section-desc, .h3-statusbar, .h3-statusbar .is-info, .lc-canvas-context, .lc-save-status) { color: var(--lc-muted); }
+html.liancheng-creator :is(.h3-wf-pop, .h3-select-pop, .h3-mention, .h3-skill-model-menu) {
+  --h3-text: var(--lc-ink);
+  --h3-text-2: var(--lc-muted);
+  --h3-text-3: var(--lc-muted);
+  --h3-bg-3: var(--lc-fill);
+  --h3-provider-mirror: var(--lc-focus);
+  background: var(--lc-panel);
+  border-color: var(--lc-line);
+  color: var(--lc-ink);
+}
+
+.lc-appearance-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 9px;
+  font-size: 12px !important;
+  border: 1px solid;
+  border-radius: 8px;
+}
+.lc-appearance-toggle .st-icon { width: 15px; height: 15px; flex: 0 0 15px; }
+.st-rail-collapsed .lc-appearance-toggle { justify-content: center; }
+.st-rail-collapsed .lc-appearance-toggle span { display: none; }
+
+@media (max-width: 480px) {
+  html.liancheng-creator .st-topbar .st-top-badge { display: none; }
+  html.liancheng-creator .st-top-actions > .ws-button { white-space: nowrap; }
+}

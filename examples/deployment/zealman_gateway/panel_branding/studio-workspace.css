@@ -1,8 +1,8 @@
 /* Story-first workspace, based on the supplied studio brief. */
 .st-dialog{margin:auto!important;position:fixed;inset:0}
-.ws-workspace .ws-label input,.ws-workspace .ws-label select,.ws-workspace .ws-label textarea,.ws-model-dialog input{background:#151b17!important}
+.ws-workspace .ws-label input,.ws-workspace .ws-label select,.ws-workspace .ws-label textarea,.ws-model-dialog input{background:var(--lc-sunken,#151b17)!important}
 .ws-editor-title input{background:none!important;border:0!important}
-.ws-script-text{background:#151b17!important}
+.ws-script-text{background:var(--lc-sunken,#151b17)!important}
 :root{--ws-mint:#b9ead6;--ws-mint-ink:#112e24;--ws-panel:#191b1e;--ws-line:#303338;--st-banner-height:0px}
 .studio-banner-on{--st-banner-height:42px}
 #st-announcement{position:fixed;inset:0 0 auto;height:42px;z-index:200;display:flex;justify-content:center;align-items:center;gap:22px;padding:0 52px;background:#bcebd8;color:#17362a;font-family:var(--studio-font);font-size:11px;letter-spacing:.02em}

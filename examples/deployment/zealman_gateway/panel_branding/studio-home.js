@@ -36,6 +36,7 @@ const icons = {
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   plus: '<path d="M12 4v16M4 12h16"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>',
+  contrast: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/>',
   settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="16" cy="17" r="3"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4.1 1.9c-1.1.6-1.6 1-1.6 2.6M12 17h.01"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -461,6 +462,12 @@ async function handle(e) {
   try {
     if(button.dataset.stepModel&&membership.requireLogin())return await configureStep(button.dataset.stepModel);
     if(button.dataset.action==="collapse-rail"){sidebarCollapsed(!document.documentElement.classList.contains("st-rail-collapsed"));return;}
+    if(button.dataset.action==="appearance"){
+      const mode=document.documentElement.dataset.lichtvTheme==='light'?'dark':'light';
+      applyAppearance(mode);
+      window.dispatchEvent(new CustomEvent('lichtv:appearance',{detail:mode}));
+      return;
+    }
     if(state.view==="native" && button.closest("#studio-sidebar") && !window.lichtvCanvasDraft.leaving())return;
     if(button.dataset.flow) return await followFlow(button.dataset.flow);
     if(button.dataset.openProject)return await canvas("open",{id:button.dataset.openProject});
@@ -483,8 +490,24 @@ async function handle(e) {
     }
   } catch(error){toast(error.message);}
 }
+const appearanceKey = 'h3-canvas-theme';
+function applyAppearance(theme, persist = true) {
+  const mode = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.lichtvTheme = mode;
+  if (persist) {
+    try {localStorage.setItem(appearanceKey, mode);} catch {}
+  }
+  const button = $('.lc-appearance-toggle');
+  if (!button) return;
+  const label = mode === 'light' ? '切换深色主题' : '切换浅色主题';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.querySelector('span').textContent = label;
+}
+window.addEventListener('lichtv:native-appearance', event => applyAppearance(event.detail));
 async function start() {
   document.documentElement.classList.add("liancheng-creator");
+  applyAppearance(localStorage.getItem(appearanceKey), false);
   const sidebar=document.createElement("aside");sidebar.id="studio-sidebar";sidebar.setAttribute("aria-label","工作台导航");
   const nav=(label,symbol,attrs)=>`<button class="st-nav-button" ${attrs}>${icon(symbol)}<span>${label}</span></button>`;
   sidebar.innerHTML=`<button class="st-brand" data-view="home" aria-label="LichTV 首页"><span class="st-brand-mark">Lich</span><strong>LichTV<span>AI STUDIO</span></strong></button>
@@ -494,7 +517,7 @@ async function start() {
   <details class="st-nav-more" id="st-production-steps"><summary>制作流程</summary>${productionSteps.map(([view,label,symbol])=>nav(label,symbol,`data-flow="${view}"`)).join('')}</details>
   <details class="st-nav-more"><summary>更多工具</summary>${nav('任务列表','clock','data-view="member-jobs"')}${nav('视频生成','video','data-view="video-create"')}${nav('API 接入','layers','data-view="developer"')}${nav('使用指南','help','data-page="basic-tutorial"')}</details>
   <details class="st-nav-more"><summary>账号</summary>${nav('我的积分','sparkle','data-view="wallet"')}${nav('软件管理','settings','data-view="software-admin" data-software-admin hidden')}${nav('用户管理','person','data-view="members-admin" data-members-admin hidden')}</details></nav>
-  <footer><button id="st-sidebar-status" class="st-sidebar-status" aria-label="服务状态" data-action="service-status"><i></i>正在连接计算服务</button><button class="st-release-button" data-view="releases">LichTV v${escapeHTML(document.querySelector('meta[name="product-version"]')?.content||'1.0.0')} · 更新记录 →</button></footer>`;
+  <footer><button type="button" class="lc-appearance-toggle" data-action="appearance">${icon("contrast")}<span></span></button><button id="st-sidebar-status" class="st-sidebar-status" aria-label="服务状态" data-action="service-status"><i></i>正在连接计算服务</button><button class="st-release-button" data-view="releases">LichTV v${escapeHTML(document.querySelector('meta[name="product-version"]')?.content||'1.0.0')} · 更新记录 →</button></footer>`;
   sidebar.querySelector('#st-nav-search').addEventListener('input',event=>{
     const query=event.target.value.trim().toLowerCase();
     sidebar.querySelectorAll('nav .st-nav-button').forEach(button=>button.classList.toggle('st-nav-filtered',!button.textContent.toLowerCase().includes(query)));
@@ -507,6 +530,7 @@ async function start() {
   const mobile=document.createElement("button");mobile.id="studio-mobile-menu";mobile.dataset.action="menu";mobile.setAttribute("aria-label","打开导航");mobile.setAttribute("aria-expanded","false");mobile.innerHTML=icon("menu");
   const scrim=document.createElement("button");scrim.id="studio-scrim";scrim.dataset.action="close-menu";scrim.setAttribute("aria-label","关闭导航");
   document.body.append(sidebar,surface,mobile,scrim);
+  applyAppearance(document.documentElement.dataset.lichtvTheme, false);
   sidebarCollapsed(localStorage.getItem('lichtv-rail-collapsed')==='1');
   if(sessionStorage.getItem('lichtv-banner-hidden')!=='1'){
     const banner=document.createElement('div');banner.id='st-announcement';

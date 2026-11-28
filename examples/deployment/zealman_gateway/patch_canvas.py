@@ -148,6 +148,15 @@ def patch_canvas(source):
                             'function hn(e,n,t=32){const i=dn(e);if(Number(n)===.4){'
                             'if(i.key==="4:3 (Standard)")return{width:640,height:480};'
                             'if(i.key==="3:4 (Portrait Standard)")return{width:480,height:640}}const ')
+    marker='function cn(){sn("studio-light"===an.get().theme?"studio-dark":"studio-light")}'
+    if source.count(marker)!=1:
+        raise ValueError('Native theme toggle changed')
+    source=source.replace(marker,
+        marker+'window.addEventListener("lichtv:appearance",event=>{const next=event.detail==="light"?"studio-light":"studio-dark";'
+        'if(an.get().theme!==next)sn(next)});'
+        'an.subscribe(state=>window.dispatchEvent(new CustomEvent("lichtv:native-appearance",{detail:rn(state.theme)})));')
+    source=source.replace('sn("light"===e.theme?"studio-light":"studio-dark")',
+                          'sn("light"===(localStorage.getItem(on)||e.theme)?"studio-light":"studio-dark")')
     return patch_video_revision(patch_canvas_text(source))
 
 
