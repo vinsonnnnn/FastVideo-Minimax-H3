@@ -2,7 +2,7 @@
   "product": "LichTV",
   "releases": [
     {
-      "version": "1.7.0",
+      "version": "1.6.2",
       "date": "2026-11-30",
       "status": "released",
       "title": "单节点滚动、生图参考图与视频节点",
