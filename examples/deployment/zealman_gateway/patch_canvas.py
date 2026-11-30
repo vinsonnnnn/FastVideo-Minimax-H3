@@ -117,6 +117,12 @@ def patch_canvas(source):
                     'nodes:_.current.map(node=>({...node,type:xd(node.type)})),edges:[]})},[g,b,x,v,N])')
     if source.count(delayed_commit)!=1:raise ValueError('Canvas project commit changed')
     source=source.replace(delayed_commit, commit_edits)
+    # The starter video node only stores its workflow ID. Normalize existing
+    # node settings before the first render in independent mode, as on reload.
+    independent_mode = 'e.api?e:{...e,api:Ss()}:e.api?e:{...e,api:{...N}}))'
+    if source.count(independent_mode) != 1:
+        raise ValueError('Canvas independent configuration switch changed')
+    source = source.replace(independent_mode, 'e.api?e:{...e,api:Ss()}:{...e,api:$s(e.api||N)}))')
     # The canonical graph already accepts empty optional reference slots.
     # Sending manufactured blank uploads would add unrelated subjects.
     blank='if(!n){const n=await Fa("image"),t=await c("image-mirror",n.bytes,async()=>({name:n.name,bytes:n.bytes,mime:n.mime}));a[ji[f]]=t.name,Fr(e,"info",`${l(t.cached)}空白图 → ${ji[f]}（图${f+1}空位）`);continue}'

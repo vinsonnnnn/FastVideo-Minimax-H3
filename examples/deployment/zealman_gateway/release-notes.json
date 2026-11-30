@@ -2,6 +2,21 @@
   "product": "LichTV",
   "releases": [
     {
+      "version": "1.6.1",
+      "date": "2026-11-30",
+      "status": "released",
+      "title": "修复批量生成板独立配置崩溃",
+      "added": [],
+      "fixed": [
+        "新建项目后切换「API 选择 → 独立配置」时，自动补全默认视频节点缺失的工作流参数，保留已有节点设置。"
+      ],
+      "validation": [
+        "161 项 LichTV 回归通过。Chromium 在旧版复现报错，在修复版的根路径和 /lichtv/ 验证创建项目、切换模式、修改工作流和刷新后恢复设置。"
+      ],
+      "deployment": "同步更新 HTTPS 域名和 /lichtv/。本次为前端补丁，无需重启账号服务或 GPU 推理。",
+      "limitations": []
+    },
+    {
       "version": "1.6.0",
       "date": "2026-11-28",
       "status": "released",
