@@ -8,6 +8,7 @@ import {createStudioAssets} from '/studio-assets.js';
 import {createProduction} from '/studio-production.js';
 import {createDirectorPanel} from '/studio-director.js';
 import {createMembership} from '/studio-members.js';
+import {installVideoReferences, placeVideoReferences} from '/studio-image-tasks.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -63,6 +64,15 @@ const nativePages = new Set(["zealman-h3canvas", "basic-tutorial", "api-docs"]);
 const state = {view:"home", projects:[], connected:null, count:0, requested:null, lastPage:null};
 installCanvasDraft({modal,toast});
 const framePicker=installFramePicker({modal,toast});
+window.lichtvVideoReferences=installVideoReferences({modal,toast});
+window.lichtvPlaceVideoReferences=placeVideoReferences;
+let nativeVideoTools;
+window.lichtvLoadCanvasTools=()=>window.lichtvNativeVideoTools|| (nativeVideoTools??=fetch(new URL('release.json',document.baseURI))
+  .then(response=>response.json()).then(release=>{
+    const file=Object.entries(release.assets).find(([name])=>/^VideoCanvasPage-.+\.js$/.test(name))?.[1];
+    if(!file)throw Error('画布工具暂不可用');
+    return import(new URL('assets/'+file,document.baseURI).href);
+  }).then(()=>window.lichtvNativeVideoTools).catch(error=>{nativeVideoTools=null;throw error;}));
 const workspaceViews = new Set(['novels','scripts','images','export']);
 const workspace = createStudioWorkspace({icon,toast,modal,
   refresh:()=>{if(state.view!=='native')renderSurface();},go:view=>setView(view),openCanvas:id=>canvas('open',{id}),openAssets:async id=>{const response=await fetch('/studio-api/canvas/import-script',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script_id:id})});const data=await response.json();if(!response.ok)throw Error(data.detail);production.state.projectId=data.project.id;setView('visual-style');},openStoryboard:id=>production.open('storyboard',id),projectId:()=>production.projectId()});
@@ -168,7 +178,7 @@ function setView(view, nativePage) {
   if (view!=="native") { renderSurface(); $("#studio-surface").scrollTop=0; }
   nodeCanvas.state.active=view==='node-canvas';
   if(!nodeCanvas.state.active)document.body.classList.remove('nc-is-fullscreen');
-  if(nodeCanvas.state.active)nodeCanvas.enter().catch(error=>toast(error.message,true));
+  if(nodeCanvas.state.active){nodeCanvas.enter().catch(error=>toast(error.message,true));reloadPromptSkills().catch(()=>{});}
   lab.state.active=view==='lab';if(view==='lab')lab.enter().catch(error=>toast(error.message));
   releasePanel.state.active=view==='releases';if(view==='releases')releasePanel.enter();
   if(view==='developer'&&membership.requireLogin())loadDeveloper().catch(error=>toast(error.message,true));

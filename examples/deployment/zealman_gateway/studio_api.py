@@ -17,6 +17,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -734,6 +735,7 @@ class ImageInput(BaseModel):
     model: str
     prompt: str = Field(min_length=1, max_length=10_000)
     size: str = Field(default='1024x1024', pattern=r'^\d{3,4}x\d{3,4}$')
+    aspect_ratio: str | None = Field(default=None, pattern=r'^\d{1,2}:\d{1,2}$')
     count: int = Field(default=1, ge=1, le=4)
     style_id: str | None = Field(default=None,max_length=100)
 
@@ -748,6 +750,8 @@ def image_provider(provider_id,model):
 def generate_images(account, provider, body, context):
     canvas=app.state.canvas
     from studio_asset_pipeline import image_style_prompt
+    from studio_image_jobs import record_external_image
+    started=time.time()
     style=app.state.creative_library.style(account['id'],body.style_id) if body.style_id else None
     prompt=image_style_prompt(style,body.prompt) if style else body.prompt
     response = remote_json(provider, '/images/generations', {'model':body.model,'prompt':prompt,'size':body.size,'n':body.count})
@@ -769,7 +773,8 @@ def generate_images(account, provider, body, context):
         raise HTTPException(502, '图像 API 未返回可保存的图片')
     if style:
         app.state.creative_library.recent_style(account['id'],style['id'])
-    return {**results[0], 'items':results,'image_style':style['name'] if style else None}
+    job_id=record_external_image(app.state.accounts,account['id'],body,context,results,style,started)
+    return {**results[0], 'items':results,'image_style':style['name'] if style else None,'job_id':job_id}
 
 
 def image_account():

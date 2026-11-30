@@ -5,6 +5,7 @@ import re
 import time
 import zipfile
 from datetime import datetime, timezone, timedelta
+from secrets import token_hex
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
@@ -23,16 +24,35 @@ class Cleanup(BaseModel):
     older_than_days: int | None = Field(default=None,ge=1,le=365)
 
 
+def record_external_image(accounts, owner, body, context, images, style, started):
+    identifier = token_hex(16)
+    config = body.model_dump()
+    context = {**context, 'image_external': True}
+    if style:
+        context['image_style'] = style['name']
+    result = {'results': [{'type': 'image', 'url': image['url']} for image in images]}
+    with accounts.transaction() as db:
+        db.execute("""INSERT INTO jobs (id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,
+                   result,created_at,updated_at,input_json,context_json)
+                   VALUES (?,?,?,?,?,0,0,'{}','done',?,?,?,?,?)""",
+                   (identifier, owner, 'external-image-'+identifier, identifier, body.model,
+                    json.dumps(result), started, time.time(), json.dumps(config), json.dumps(context)))
+    return identifier
+
+
 def install(app,accounts,runtime,user):
     def describe(row, username):
         item=accounts.job_public(row)
         config=json.loads(row.get('input_json') or '{}')
-        item['parameters']={k:config[k] for k in ('prompt','aspect_ratio','megapixels','images','image','reference_strength') if k in config}
+        item['parameters']={k:config[k] for k in ('prompt','aspect_ratio','megapixels','images','image','reference_strength',
+                                                  'style_id','provider_id','model','size','count') if k in config}
         if 'prompt' not in item['parameters']:
             plan=json.loads(row['payload'])
             item['parameters']['prompt']=next((v for k,v in plan.get('input_values',{}).items()
                                                if k in ('prompt','positive','text') and isinstance(v,str)),'')
         context=item['context']
+        item['parameters']['style_id'] = config.get('style_id')
+        item['parameters']['style_name'] = context.get('image_style')
         if context.get('project_id'):
             try:
                 project=runtime.canvas.project(row['user_id'],context['project_id'])
@@ -40,6 +60,11 @@ def install(app,accounts,runtime,user):
                 shot=next((n for n in project['nodes'] if context.get('scene_id') in (n.get('id'),n.get('scene_id'))),None) if context.get('scene_id') else None
                 if shot:
                     context['label']=shot.get('title') or ''
+                if context.get('asset_key'):
+                    asset=next((a for a in project.get('production_assets', []) if a['key']==context['asset_key']),None)
+                    if asset:
+                        context['label']=asset['name']
+                        context['asset_kind']=asset['kind']
             except HTTPException as error:
                 if error.status_code!=404:
                     raise
@@ -47,8 +72,13 @@ def install(app,accounts,runtime,user):
         return item
 
     @app.get('/image-jobs')
-    def list_items(request: Request):
+    def list_items(request: Request, completed: bool = False, offset: int = 0):
         actor=user(request)
+        if completed:
+            records=accounts.rows("""SELECT * FROM jobs WHERE user_id=? AND hidden_at IS NULL AND
+                seconds=0 AND status='done' AND json_extract(context_json,'$.video_media_id') IS NULL
+                ORDER BY created_at DESC,id DESC LIMIT 100 OFFSET ?""",(actor['id'],max(0,offset)))
+            return {'items':[describe(j,actor['username']) for j in records]}
         records=accounts.rows("""SELECT * FROM jobs WHERE user_id=? AND hidden_at IS NULL AND
            ((seconds=0 AND json_extract(context_json,'$.video_media_id') IS NULL) OR status IN ('preparing','submitting','running','review'))
            ORDER BY CASE WHEN status IN ('preparing','submitting','running','review','queued') THEN 0 ELSE 1 END,
@@ -56,6 +86,15 @@ def install(app,accounts,runtime,user):
         items=[describe(j,actor['username']) for j in records]
         runtime.fleet.queue_details(items)
         return {'items':items,'concurrency':runtime.fleet.user_concurrency}
+
+    @app.get('/image-jobs/{identifier}')
+    def get_item(identifier: str, request: Request):
+        actor=user(request)
+        rows=accounts.rows("""SELECT * FROM jobs WHERE id=? AND user_id=? AND hidden_at IS NULL AND seconds=0
+            AND json_extract(context_json,'$.video_media_id') IS NULL""",(identifier,actor['id']))
+        if not rows:
+            raise HTTPException(404,'原生图记录已移除或不存在')
+        return describe(rows[0],actor['username'])
 
     @app.delete('/image-jobs/{identifier}')
     def hide(identifier: str, request: Request):

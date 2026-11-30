@@ -193,3 +193,25 @@ body.nc-is-fullscreen :is(.nc-viewport,.nc-library){height:100%;min-height:0}
 .nc-edges .nc-edge-video{stroke:#c3a0ff;stroke-dasharray:3 2}
 .nc-preview,.lc-imported-video{display:block;max-width:100%;max-height:220px;object-fit:contain}
 .lc-workflow-use{display:block;max-width:260px;color:#a8c1b4;font-size:11px}.lc-fixed-indicator,.lc-continuity-repair{color:#d3e5d9;padding:7px 10px;font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.lc-fixed-indicator{background:#1e362a}.lc-fixed-skill[aria-pressed=true]{color:#b9ebcc;border-color:#61977c}.h3-errorbox details{margin-top:5px}.h3-errorbox pre{max-height:125px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.nc-video-panel, .nc-video-details { display: grid; min-width: 0; gap: 8px; }
+.nc-video-details > summary { cursor: pointer; padding-block: 5px; }
+.nc-video-details[open] > :not(summary) { margin-top: 8px; }
+.nc-video-options { display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: 6px; }
+.nc-video-options label, .nc-continuity label { display: grid; gap: 4px; font-size: .85em; }
+.nc-video-options select { max-width: 100%; min-width: 0; padding: 6px; }
+.nc-continuity, .nc-prompt-tools { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.nc-continuity small { flex-basis: 100%; }
+.nc-reference-slots { display: grid; grid-auto-flow: column; grid-auto-columns: 74px; gap: 5px; overflow-x: auto; padding: 3px; }
+.nc-reference-slot { display: grid; align-content: start; gap: 3px; min-width: 0; }
+.nc-reference-slot > button:first-child { display: grid; place-content: center; position: relative; min-height: 63px; }
+.nc-reference-slot img { height: 45px; width: 58px; object-fit: cover; border-radius: 3px; }
+.nc-reference-slot input { width: 100%; font-size: .75em; }
+.nc-reference-slot .nc-ref-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nc-video-panel textarea { resize: vertical; min-height: 78px; }
+.nc-video-panel .nc-preview { width: 100%; max-height: 260px; }
+.nc-folded-preview { display: flex; gap: 8px; align-items: center; }
+.nc-folded-preview video { width: 110px; height: 65px; object-fit: cover; }
+.nc-video-panel:has(.nc-folded-preview):not(:has(details[open])) .nc-preview { display: none; }
+dialog:has([name=frameFile]) video { display: block; width: 100%; max-height: 48dvh; }
+dialog:has([name=frameFile]) video[hidden] { display: none; }

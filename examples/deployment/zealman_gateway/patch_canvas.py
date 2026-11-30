@@ -163,7 +163,91 @@ def patch_canvas(source):
         'an.subscribe(state=>window.dispatchEvent(new CustomEvent("lichtv:native-appearance",{detail:rn(state.theme)})));')
     source=source.replace('sn("light"===e.theme?"studio-light":"studio-dark")',
                           'sn("light"===(localStorage.getItem(on)||e.theme)?"studio-light":"studio-dark")')
-    return patch_video_revision(patch_canvas_text(source))
+    return patch_canvas_workspace(patch_video_revision(patch_canvas_text(source)))
+
+
+def patch_canvas_workspace(source):
+    def replace(before, after):
+        nonlocal source
+        if source.count(before) != 1:
+            raise ValueError('Canvas workspace anchor changed: ' + before)
+        source = source.replace(before, after, 1)
+
+    bridge = '''
+function lcReferenceBundle(bundle,refs,start,reserved=[]){
+  const placement=window.lichtvPlaceVideoReferences(bundle.images,refs,start,reserved);
+  if(!placement)return null;
+  let {images,prompt}=bundle;
+  for(const [index,ref] of placement){
+    const media={...Ft(ref.url),id:ref.id,name:ref.name,history_job_id:ref.job_id};
+    ({images,prompt}=Bt(images,index,media,prompt));
+  }
+  return {...bundle,images,prompt};
+}
+function lcPromptReferences(images){
+  const named=new Map();
+  const assets=images.flatMap((image,index)=>{
+    if(!image)return [];
+    const token=`<Picture ${index+1}>`,subjectName=image.subject||"";
+    if(subjectName){
+      if(!named.has(subjectName))named.set(subjectName,{ordinal:named.size+1,name:subjectName,tokens:[]});
+      named.get(subjectName).tokens.push(token);
+    }
+    return [{kind:"image",name:image.name,subjectName,token,path:image.url}];
+  });
+  return {assets,subjects:[...named.values()]};
+}
+window.lichtvNativeVideoTools={
+  skeleton:seconds=>Ar([],[],seconds),
+  optimize:async({prompt,seconds,version,images},onProgress)=>{
+    const {assets,subjects}=lcPromptReferences(images);
+    return bu({userPrompt:prompt,durationSeconds:seconds,maxDurationSeconds:15,assets,subjects,images:assets,skillVersion:version,onProgress});
+  }
+};
+'''
+    replace('let Ic="";', bridge+'let Ic="";')
+    replace('async function bu(e){const n=Ql();', 'async function bu(e){const n={...Ql(),...(e.skillVersion?{skillVersion:Xl(e.skillVersion)}:{})};')
+    replace('if(u.current)return;if(n.target?.closest(".cv-studio, .cv-minimap, .cv-arrange-dock, textarea, select, input"))',
+            'if(u.current||e.classList.contains("is-single"))return;if(n.target?.closest(".cv-studio, .cv-minimap, .cv-arrange-dock, textarea, select, input"))')
+    replace('apiMode:l,apiGlobal:u,actions:d}){const h=',
+            'apiMode:l,apiGlobal:u,actions:d}){const [lcFold,lcSetFold]=lcReact.useState(false);const h=')
+    # The node component has a shadowing `e` prop, so use the vendor React alias.
+    replace('import{ax as e,j as n,ay as t,aB as i}', 'import{ax as e,ax as lcReact,j as n,ay as t,aB as i}')
+    replace('return ke.current={openSettings:r,', 'return ke.current={getNodes:()=>_.current,openSettings:r,')
+    replace('className:`cv-node is-api ${g?', 'className:`cv-node is-api ${o&&lcFold?"lc-solo-folded":""} ${g?')
+    replace('!g&&!f&&!i?n.jsxs("div",{className:"dc-continuity"',
+            'o&&!g&&!f?n.jsx("button",{type:"button",className:"h3-btn lc-solo-toggle","aria-expanded":!lcFold,'
+            'onClick:()=>lcSetFold(value=>!value),children:lcFold?"展开参数区":"收缩参数区"}):null,'
+            '!g&&!f&&!i&&(!o||!lcFold)?n.jsxs("div",{className:"dc-continuity"')
+    replace('bundle:g?void 0:Pc(e),referenceLock:',
+            'bundle:g?void 0:Pc(e),lcReferenceControls:g||f?null:{reserved:e.continuity?.enabled?[8]:[],applyAll:refs=>{'
+            'let changed=0;const next=h.getNodes().map(node=>{if(node.type!=="api"||node.reference_lock)return node;'
+            'const setup="global"===l?u:$s(node.api||u),workflow=Gn(setup.workflowId);if(!workflow?.images)return node;'
+            'const blocked=[...(node.continuity?.enabled?[8]:[]),...Array.from({length:Math.max(0,9-workflow.images)},(_,i)=>workflow.images+i)];'
+            'const updated=lcReferenceBundle(Pc(node),refs,-1,blocked);if(!updated)return node;'
+            'changed++;return {...node,...updated}});if(!changed)throw Error("没有可放入所选图片的镜头，请检查工作流、锁定状态和空槽");'
+            'h.setNodes(next);X("已发送到 "+changed+" 个可接收的镜头","success");}},referenceLock:')
+    replace('promptExpand:p,referenceLock:lcLocked', 'promptExpand:p,lcReferenceControls,referenceLock:lcLocked')
+    replace('bundle:h,commit:e=>m(e)}:null', 'bundle:h,commit:e=>m(e),lcReferenceControls,lcLocked}:null')
+    replace('const re=e.useCallback(e=>O(e),[]);', '''const re=e.useCallback(index=>{
+      const current=y.current;
+      if(!current?.lcReferenceControls||!window.lichtvVideoReferences)return O(index);
+      if(current.lcLocked)return window.lichtvPromptError("请先解锁参考图");
+      const {reserved,applyAll}=current.lcReferenceControls;
+      if(reserved.includes(index))return window.lichtvPromptError("图9用于镜头接续，请在接续参考区更换");
+      window.lichtvVideoReferences.open({applyAll,apply:refs=>{
+        const latest=y.current;
+        if(!latest||latest.nodeId!==current.nodeId||latest.lcLocked)throw Error("镜头已切换或参考图已锁定");
+        const blocked=[...latest.lcReferenceControls.reserved,...Array.from({length:9-s},(_,i)=>s+i)];
+        if(!lcReferenceBundle(latest.bundle,refs,index,blocked))throw Error("当前镜头没有足够的参考图槽");
+        latest.commit(bundle=>lcReferenceBundle(bundle,refs,index,blocked)||bundle);
+      }});
+    },[s]);''')
+    replace('n.jsx("img",{src:Ne(e.path,e.v),alt:e.name,className:"h3-slot-img"}),',
+            'n.jsx("img",{src:Ne(e.path,e.v),alt:e.name,className:"h3-slot-img"}),'
+            'e.history_job_id?n.jsx("button",{type:"button",className:"lc-history-source",'
+            'onClick:event=>{event.stopPropagation();window.lichtvOpenImageRecord?.(e.history_job_id)},children:"生图"}):null,')
+    return source
 
 
 def patch_video_revision(source):

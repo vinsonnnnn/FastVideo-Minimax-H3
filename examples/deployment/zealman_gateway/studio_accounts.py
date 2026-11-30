@@ -171,7 +171,7 @@ class Accounts:
             db.execute('INSERT INTO sessions VALUES(?,?,?,?)', (digest(token), user_id, csrf, time.time() + SESSION_SECONDS))
         return token, csrf
 
-    def create_job(self, user, body, payload, seconds):
+    def create_job(self, user, body, payload, seconds, node_aliases=()):
         fingerprint=dict(body)
         for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id','style_id','skip_continuity'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
@@ -184,11 +184,14 @@ class Accounts:
                 if existing['body_hash'] != body_hash:
                     raise HTTPException(409, '重复提交标识对应的内容不同，请重新提交')
                 return self.job_public(dict(existing))
-            if body.get('node_shot_id') and db.execute(
-                "SELECT 1 FROM jobs WHERE user_id=? AND json_extract(context_json,'$.node_graph_id')=? "
-                "AND json_extract(context_json,'$.node_shot_id')=? AND status IN ('queued','preparing','submitting','running','review')",
-                (user['id'],body['node_graph_id'],body['node_shot_id'])).fetchone():
-                raise HTTPException(409,'该镜头已有待处理任务')
+            if body.get('node_shot_id'):
+                identifiers=(body['node_shot_id'],*node_aliases)
+                slots=','.join('?' for _ in identifiers)
+                if db.execute(
+                    f"SELECT 1 FROM jobs WHERE user_id=? AND json_extract(context_json,'$.node_graph_id')=? "
+                    f"AND json_extract(context_json,'$.node_shot_id') IN ({slots}) AND status IN ('queued','preparing','submitting','running','review')",
+                    (user['id'],body['node_graph_id'],*identifiers)).fetchone():
+                    raise HTTPException(409,'该镜头已有待处理任务')
             active = db.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND status IN ('queued','preparing','submitting','running','review')", (user['id'],)).fetchone()[0]
             if active >= 30:
                 raise HTTPException(429, '待处理任务最多30个，请等待完成')

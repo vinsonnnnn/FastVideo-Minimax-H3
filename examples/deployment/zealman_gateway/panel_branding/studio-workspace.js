@@ -384,18 +384,30 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       }else refresh();
     }
   }
+  const apiImageSizes={'16:9':'1536x1024','9:16':'1024x1536','1:1':'1024x1024',
+    '4:3':'1024x768','3:4':'768x1024','2:3':'1024x1536','3:2':'1536x1024','21:9':'1792x768'};
   async function restoreImageJob(job,action){
+    if(state.view!=='images'){go('images');await Promise.all([load(),loadImageStyles()]);}
     if(action==='result'){displayImageJob(job);refresh();return;}
     const params=job.parameters||{};
-    const workflow=state.workflows.find(w=>w.id===job.workflow);
-    if(!workflow)throw Error('历史任务使用的工作流当前不可用');
-    state.imageMode='local';
-    state.workflow=workflow;
+    if(job.context?.image_external){
+      if(!state.providers.some(p=>p.id===params.provider_id&&p.models.includes(params.model)))throw Error('请先恢复历史任务使用的 API 分组和模型');
+      state.imageMode='api';state.providerId=params.provider_id;state.model=params.model;state.apiImageCount=params.count||1;
+    }else{
+      const workflow=state.workflows.find(w=>w.id===job.workflow);
+      if(!workflow)throw Error('历史任务使用的工作流当前不可用');
+      state.imageMode='local';state.workflow=workflow;
+    }
     state.imagePrompt=params.prompt||'';
-    state.imageRatio=params.aspect_ratio?.split(' ')[0]||'';
+    state.imageRatio=params.aspect_ratio?.split(' ')[0]||Object.keys(apiImageSizes).find(key=>apiImageSizes[key]===params.size)||'';
     state.imageQuality=params.megapixels==null?'':String(params.megapixels);
     state.referenceStrength=params.reference_strength;
     state.imageStyle=params.style_id||'';
+    if(state.imageStyle&&!state.imageStyles.some(style=>style.id===state.imageStyle)){
+      state.imageStyle='';
+      if(action==='retry')throw Error('原风格已移除，请重新选择后生成');
+      toast('原风格已移除，请重新选择',true);
+    }
     state.imageRefs=(params.images?.length?params.images:params.image?[params.image]:[]).map(url=>url?{url}:null);
     fitOptions();refresh();
     if(action==='retry')await generateImage();
@@ -413,11 +425,10 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
         const providerId=state.providerId||state.defaults.image?.provider_id;
         const model=state.model||document.querySelector('#ws-image-model')?.value||state.defaults.image?.model;
         if(!providerId||!model)throw Error('请先配置API分组并选择图像模型');
-        const sizes={'16:9':'1536x1024','9:16':'1024x1536','1:1':'1024x1024',
-          '4:3':'1024x768','3:4':'768x1024','2:3':'1024x1536','3:2':'1536x1024','21:9':'1792x768'};
-        const size=sizes[state.imageRatio]||sizes['1:1'];
+        const size=apiImageSizes[state.imageRatio]||apiImageSizes['1:1'];
         const project_id=projectId()||undefined;
-        const result=await request('/image',json('POST',{provider_id:providerId,model,prompt:state.imagePrompt,size,project_id,count:state.apiImageCount,style_id:state.imageStyle||null}));
+        const result=await request('/image',json('POST',{provider_id:providerId,model,prompt:state.imagePrompt,size,project_id,
+          aspect_ratio:state.imageRatio||null,count:state.apiImageCount,style_id:state.imageStyle||null}));
         state.appliedStyle=result.image_style||'';
         state.imageURL=result.url;
         state.imageResults=(result.items||[result]).map(item=>item.url);
@@ -555,6 +566,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   document.addEventListener('dragover',event=>{if(event.target.closest('[data-ws-drop]'))event.preventDefault();});
   document.addEventListener('drop',event=>{if(event.target.closest('[data-ws-drop="novel"]')){event.preventDefault();importFiles('novel',event.dataTransfer.files).catch(error=>toast(error.message));}});
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&state.view==='scripts'){event.preventDefault();saveScript().catch(error=>toast(error.message));}});
+  window.lichtvOpenImageRecord=id=>taskBoard.open(id);
   return {render,load,refreshSkills:()=>{if(state.view==='images')refresh();},continueNovel,currentScriptId:()=>state.script?.id,currentNovelId:()=>state.novel?.id,saveScript,modelDialog,async openScript(id){await load();state.script={...state.scripts.find(s=>s.id===id)};if(!state.script.id)throw Error('剧本不存在');go('scripts');},async exportProject(projectId){const data=projectId?await request('/production/projects/'+projectId+'/videos'):{items:[],project:{title:'LichTV短剧'}};state.exportProjectId=projectId||'';state.exportProjectTitle=projectId?data.project.title:'';state.draftTitle=data.project.title;state.manualVideos=[];state.videos=data.items;state.selectedVideos=data.items.slice(0,12).map(v=>v.url);state.draft=null;go('export');if(data.items.length>12)toast('已按分镜顺序预选前12段，其余可分批导出');},enter(view){state.view=view;clearInterval(imageTimer);if(view==='images'){
       Promise.all([loadImageStyles(),request('/prompt-skills').then(data=>{window.lichtvPromptPresets=data.items;})])
         .then(()=>{if(state.view==='images'){matchStyle();refresh();}}).catch(()=>{});preference();refresh();pollImages().catch(()=>{});imageTimer=setInterval(()=>pollImages().catch(()=>{}),5000);}if(view==='export')refreshVideos().catch(error=>toast(error.message));}};
