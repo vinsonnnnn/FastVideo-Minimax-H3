@@ -82,11 +82,19 @@ def asset_mentions(text, mapping, *, mark_names=False):
             if display and len(targets) == 1:
                 names.setdefault(display, next(iter(targets)))
     patterns = []
+    explicit={item['key']:name for name,item in mapping.items()}
+    displays={}
+    for name,item in mapping.items():
+        displays.setdefault(item['name'],[]).append(name)
+    explicit.update({display:targets[0] for display,targets in displays.items() if len(targets)==1 and display not in explicit})
+    for token in sorted(explicit,key=len,reverse=True):
+        if token not in names:
+            patterns.append(r'@\{'+re.escape(token)+r'\}')
     for name in sorted(names, key=len, reverse=True):
         suffix = r'(?![a-zA-Z0-9_])' if name[-1:].isascii() and name[-1:].isalnum() else ''
         prefix = r'(?<![a-zA-Z0-9_@])' if name[:1].isascii() else r'(?<!@)'
         bare = prefix if mark_names and len(name) > 1 else r'(?=@)'
-        patterns.append('(?:@|'+bare+')'+re.escape(name)+suffix)
+        patterns.append(r'@\{'+re.escape(name)+r'\}|(?:@|'+bare+')'+re.escape(name)+suffix)
     if not patterns:
         return text, []
     # Preserve quoted dialogue while tagging visual references in prose.
@@ -96,7 +104,8 @@ def asset_mentions(text, mapping, *, mark_names=False):
     def replace(match):
         if match['dialogue']:
             return match[0]
-        canonical = names[match['asset'].removeprefix('@')]
+        handle=match['asset'].removeprefix('@')
+        canonical=explicit.get(handle[1:-1],names.get(handle[1:-1])) if handle.startswith('{') else names[handle]
         if canonical not in found:
             found.append(canonical)
         return '@'+canonical
@@ -183,6 +192,20 @@ class ContinuityInput(BaseModel):
     seed:int=Field(default=0,ge=0,le=2**31-1)
 
 
+def supports_continuity(plan):
+    from studio_asset_pipeline import image_bindings
+    return 8 in image_bindings(plan).values()
+
+
+def continuity_prompt(prompt):
+    note='Use <Picture 9> as the opening composition reference for framing, gaze, wardrobe and lighting continuity.'
+    if note in prompt:
+        return prompt
+    if 'detailed_description:' in prompt:
+        return prompt.replace('detailed_description:','detailed_description:\n'+note,1)
+    return prompt+'\n'+note
+
+
 class Director:
     def __init__(self,app,runtime):self.app,self.runtime,self.canvas,self.accounts=app,runtime,runtime.canvas,runtime.accounts
 
@@ -206,6 +229,7 @@ class Director:
             timing += f' 所有镜头加起来必须恰好 {body.total_seconds} 秒。'
             if body.total_seconds > body.shot_count*(body.seconds if body.mode=='time' else 15):
                 raise HTTPException(422,'总时长与镜头数或单镜上限不匹配')
+        if body.custom_skill.strip():timing+='\n自定义 Skill 补充要求（沿用 H3 六段与 JSONL 规范）：'+body.custom_skill.strip()
         response=self.app.state.story.services['remote_json'](provider,'/chat/completions',{'model':model,'messages':[
             {'role':'system','content':director_prompt(style_for(project))+'\n节奏要求：'+timing}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
         rows,shots=parse_jsonl(completion_text(response),project,body.shot_count)
@@ -228,14 +252,15 @@ class Director:
             if body.total_seconds:pacing+=f'，已对齐全段 {body.total_seconds} 秒'
             shot['duration_reason']=pacing
         result=self.app.state.story.save_shots(account['id'],project['id'],[ShotSpec(**shot) for shot in shots],new_plan=True)
-        def stamp(p):p.update(director_skill=DIRECTOR_ID,director_jsonl=rows,storyboard_settings=body.model_dump(include={'shot_count','seconds','mode','total_seconds'}))
+        def stamp(p):p.update(director_skill=DIRECTOR_ID,director_custom_skill_used=bool(body.custom_skill.strip()),director_jsonl=rows,storyboard_settings=body.model_dump(include={'shot_count','seconds','mode','total_seconds'}))
         result=self.app.state.story.mutate(account['id'],project['id'],stamp)
         return {'project':result}
 
     def update_continuity(self, user_id, project, index, body):
         nodes = project['nodes']
         node = nodes[index]
-        source = body.source_node_id or (nodes[index-1]['id'] if index else None)
+        source = body.source_node_id or next((item['id'] for item in reversed(nodes[:index])
+                                              if item.get('type')=='api'),None)
         if node.get('reference_lock') and (body.model_dump() | {'source_node_id':source}) != node.get('continuity'):
             raise HTTPException(422,'请先解锁参考图，再修改接续设置')
         refs = node.get('images', [])
@@ -244,7 +269,7 @@ class Director:
             if not body.reference_asset_id:
                 raise HTTPException(422, '请上传或选择参考图片')
             self.canvas.asset(user_id, body.reference_asset_id)
-        if body.enabled and body.frame != 'upload' and not any(n['id']==source for n in nodes[:index]):
+        if body.enabled and body.frame != 'upload' and not any(n['id']==source and n.get('type')=='api' for n in nodes[:index]):
             raise HTTPException(422, '接续来源必须在当前镜头之前，请关闭接续或重新选帧')
         if body.enabled and body.source_job_id:
             rows = self.accounts.rows("SELECT context_json FROM jobs WHERE id=? AND user_id=? AND status='done' AND seconds>0",
@@ -292,8 +317,7 @@ class Director:
             return None
 
     def with_frame(self, body, images, asset, plan, locked=False):
-        from studio_asset_pipeline import image_capacity
-        if image_capacity(plan)<9:
+        if not supports_continuity(plan):
             raise HTTPException(422,'请选择支持图9接续的工作流，例如 U00 或 U24')
         images=(images+['']*9)[:9]
         images[8]=self.canvas.public_asset(asset)['url']
@@ -306,7 +330,7 @@ class Director:
             prompt=join_sections(sections)
         else:
             prompt+='\n'+note
-        return body.model_copy(update={'images':images,'image':None,'prompt':prompt}),None
+        return body.model_copy(update={'images':images,'image':None,'prompt':continuity_prompt(prompt)}),None
 
     def locked_references(self, owner, body):
         if not body.project_id or not body.scene_id:
@@ -401,9 +425,11 @@ class Director:
         source=next((n for n in project['nodes'] if n['id']==link.get('source_node_id')),None)
         data={'source_id':source['id'] if source else None,
               'source_title':(source.get('title') or '镜头 '+str(source.get('folderName',''))) if source else None}
-        if self.saved_frame(owner,node) or link.get('frame')=='upload' and link.get('reference_asset_id'):
-            return data | {'state':'ready'}
         job=self.source_job(owner,project['id'],link) if source else None
+        saved=self.saved_frame(owner,node)
+        current=not job or link.get('frame') not in ('last','random') or job['id']==node.get('continuity_frame',{}).get('source_job_id')
+        if saved and current or link.get('frame')=='upload' and link.get('reference_asset_id'):
+            return data | {'state':'ready','reference_slot':9,'frame_url':node.get('continuity_frame',{}).get('url')}
         state={'done':'done','failed':'retry','cancelled':'retry'}.get(job['status'],'queued') if job else 'missing'
         return data | {'state':state}
 
@@ -434,12 +460,19 @@ class Director:
             elif project.get('visual_style'):prompt+='\nVisual style: '+style_for(project)['prompt']+'\nNo background music.'
         elif project.get('visual_style'):prompt+='\nVisual style: '+style_for(project)['prompt']
         mapping=aliases(project) if not locked else {}
+        prompt,_=asset_mentions(prompt,mapping)
+        structured=bool(re.search(r'(?m)^subject_definitions:',prompt))
+        refs=node.get('images',[]) if node else []
         # Asset handles remain editable in the UI; only the server translates
         # them into model reference tags for this particular shot.
         for name,item in sorted(mapping.items(),key=lambda pair:-len(pair[0])):
             ordinal=next(i for i,a in enumerate(project.get('production_assets',[]),1) if a['key']==item['key'])
             suffix = r'(?![a-zA-Z0-9_])' if name[-1:].isascii() and name[-1:].isalnum() else ''
-            prompt=re.sub(r'@'+re.escape(name)+suffix,'<Subject '+str(ordinal)+'>',prompt)
+            image_id=node.get('production_refs',{}).get(item['key']) if node else None
+            slot=next((i for i,ref in enumerate(refs,1) if ref and ref.get('id')==image_id),None)
+            reference=f'<Subject {ordinal}>' if structured else f"{item['name']} <Picture {slot}>" if slot else (
+                f"{item['name']}（{item['description']}）")
+            prompt=re.sub(r'@'+re.escape(name)+suffix,lambda _:reference,prompt)
         if not locked and node and node.get('asset_keys') and re.search(r'(?m)^subject_definitions:',prompt):
             sections=split_sections(prompt);definitions=[];refs=node.get('images',[])
             for key in node['asset_keys']:
@@ -454,6 +487,10 @@ class Director:
         if not link.get('enabled'):return updated,None
         images=list(body.images or ([body.image] if body.image else []))
         saved=self.saved_frame(user['id'],node)
+        if saved and link['frame'] in ('last','random'):
+            latest=self.source_job(user['id'],project['id'],link)
+            if latest and latest['id']!=node.get('continuity_frame',{}).get('source_job_id'):
+                saved=None
         if saved and not body.skip_continuity:
             return self.with_frame(updated,images,saved,plan,bool(locked))
         refs=node.get('images',[])
@@ -473,18 +510,15 @@ class Director:
         valid_source=any(n['id']==link.get('source_node_id') for n in nodes[:nodes.index(node)])
         parent=self.source_job(user['id'],project['id'],link) if valid_source else None
         if not parent or parent['status'] in ('failed','cancelled'):
-            if any(images):
-                return standalone,None
             source=next((n for n in nodes if n['id']==link.get('source_node_id')),None)
             name=source.get('title') or '镜头 '+str(source.get('folderName','')) if source else '前一镜头'
             raise HTTPException(409,{'code':'continuity_source_missing','message':f'还差一步：请提交来源「{name}」，或关闭接续单独生成',
                                      'source_id':source['id'] if source else None})
         if len(images)>8:
             raise HTTPException(422,'接续参考占1个图片槽，普通参考图最多8张')
-        from studio_asset_pipeline import image_capacity
-        if image_capacity(plan)<9:
+        if not supports_continuity(plan):
             raise HTTPException(422,'请选择支持图9接续的工作流，例如 U00 或 U24')
-        metadata={'source_job_id':parent['id'],'project_id':project['id'],'node_id':node['id'],'frame':link['frame'],'seed':link.get('seed',0),'timestamp':link.get('timestamp',0)}
+        metadata={'source_job_id':parent['id'],'project_id':project['id'],'node_id':node['id'],'frame':link['frame'],'seed':link.get('seed',0),'timestamp':link.get('timestamp',0),'selection':link}
         return updated.model_copy(update={'images':images,'image':None}),metadata
 
     def frame(self,user_id,source_job_id,mode='last',seed=0,timestamp=0):
@@ -581,22 +615,24 @@ class Director:
             node,field=slot.rsplit(':',1);payload['workflow_template'][node]['inputs'][field]=reference
             config.setdefault('formValues',{})[slot]=reference;payload['input_values']['ref_image_8']=reference
             for key,on in config['enabledParams'].items():
-                if on and key.rsplit(':',1)[1] in ('prompt','text','positive'):
-                    alias=config.get('apiNames',{}).get(key,key.rsplit(':',1)[1]);prompt=payload['input_values'][alias]
-                    note='The shot begins from <Picture 9>, using the preceding shot reference frame for composition, gaze, wardrobe and lighting continuity.'
-                    if 'detailed_description:' in prompt:prompt=prompt.replace('detailed_description:','detailed_description:\n'+note,1)
-                    else:prompt+='\n'+note
-                    payload['input_values'][alias]=prompt;payload['workflow_template'][key.rsplit(':',1)[0]]['inputs'][key.rsplit(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
-            if 'subject_definitions:' in payload['input_values'].get('prompt',''):
-                prompt=payload['input_values']['prompt'].replace('summary:', '<Picture 9> is the preceding shot composition anchor.\n\nsummary:',1)
-                payload['input_values']['prompt']=prompt
-                for key,on in config['enabledParams'].items():
-                    if on and key.rsplit(':',1)[1] in ('prompt','text','positive'):
-                        payload['workflow_template'][key.rsplit(':',1)[0]]['inputs'][key.rsplit(':',1)[1]]=prompt;config['formValues'][key]=prompt;break
+                node,field=key.rsplit(':',1)
+                alias=config.get('apiNames',{}).get(key,field)
+                if on and (alias=='prompt' or field in ('prompt','text','positive')):
+                    prompt=continuity_prompt(payload['input_values'][alias])
+                    payload['input_values'][alias]=prompt
+                    payload['workflow_template'][node]['inputs'][field]=prompt
+                    config['formValues'][key]=prompt
+                    break
             payload.pop('_lichtv_dependency')
             def record(project):
-                target=next(n for n in project['nodes'] if n['id']==dep['node_id'])
-                target['continuity_frame']={'asset_id':asset['id'],'url':self.canvas.public_asset(asset)['url'],'source_job_id':source[0]['id'],'frame':dep['frame']}
+                target=next((n for n in project['nodes'] if n['id']==dep['node_id']),None)
+                if not target or ('selection' in dep and target.get('continuity')!=dep['selection']):
+                    return
+                url=self.canvas.public_asset(asset)['url']
+                images=(target.get('images',[])+[None]*9)[:9]
+                images[8]={'id':asset['id'],'path':url,'name':'接续参考帧'}
+                target['images']=images
+                target['continuity_frame']={'asset_id':asset['id'],'url':url,'source_job_id':source[0]['id'],'frame':dep['frame'],'timestamp':dep.get('timestamp',0)}
             self.app.state.story.mutate(job['user_id'],dep['project_id'],record)
             with self.accounts.transaction() as db:db.execute("UPDATE jobs SET payload=? WHERE id=? AND status='queued'",(json.dumps(payload,ensure_ascii=False),job['id']))
             job['payload']=json.dumps(payload);return True

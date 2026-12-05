@@ -340,11 +340,15 @@ class ScriptInput(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     text: str = Field(default='', max_length=500_000)
     novel_id: str | None = None
+    style_id: str | None = Field(default=None,max_length=80)
 
 
 @app.post('/scripts')
 def create_script(body: ScriptInput):
-    item = {**body.model_dump(), 'id': identifier(), 'updated_at': now()}
+    item = {**body.model_dump(exclude={'style_id'}), 'id': identifier(), 'updated_at': now()}
+    if body.style_id:
+        from studio_accounts import CURRENT_USER
+        item['visual_style']=app.state.creative_library.style(CURRENT_USER.get()['id'],body.style_id)
     with LOCK:
         data = read_store()
         data['scripts'].insert(0, item)
@@ -358,7 +362,7 @@ def update_script(script_id: str, body: ScriptInput):
         data = read_store()
         for item in data['scripts']:
             if item['id'] == script_id:
-                item.update(body.model_dump(), updated_at=now())
+                item.update(body.model_dump(exclude={'style_id'}), updated_at=now())
                 save_store(data)
                 return item
     raise HTTPException(404, '剧本不存在')
@@ -520,6 +524,7 @@ class AdaptInput(BaseModel):
     model: str | None = None
     instructions: str = Field(default='', max_length=4000)
     skill_id: str = 'family-drama-expressive-script'
+    custom_skill: str = Field(default='',max_length=3000)
     style_id: str | None = None
     source_start: int = Field(default=0,ge=0)
     source_end: int | None = Field(default=None,ge=1)
@@ -707,6 +712,7 @@ def adapt_script(body: AdaptInput):
     if not source.strip() or len(source)>30_000:
         raise HTTPException(400,'请选取1–30000字原文进行单次改编；长篇可按章节分批')
     system=skill_prompt(body.skill_id)+'\n本次任务：将小说改编为可表演的中文短剧正文，保留人物身份、因果与揭晓顺序。以“第一场 / 第二场”等标题标明场次。不要用大纲代替正文，不输出资产图或视频提示词。'
+    if body.custom_skill.strip():system+='\n本次自定义 Skill 补充要求（沿用以上输出格式）：'+body.custom_skill.strip()
     style=None
     if body.style_id and hasattr(app.state,'creative_library'):
         from studio_accounts import CURRENT_USER
@@ -721,7 +727,7 @@ def adapt_script(body: AdaptInput):
         data=read_store()
         stored=next(script for script in data['scripts'] if script['id']==item['id'])
         stored.update(skill_id=body.skill_id,source_range=[body.source_start,body.source_start+len(source)],model=model,
-                      episodes=body.episodes,episode_seconds=body.episode_seconds)
+                      episodes=body.episodes,episode_seconds=body.episode_seconds,custom_skill_used=bool(body.custom_skill.strip()))
         if style:stored['visual_style']=style
         save_store(data)
     return stored

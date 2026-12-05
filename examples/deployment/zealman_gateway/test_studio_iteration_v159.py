@@ -52,7 +52,7 @@ def test_saved_frame_works_without_source_job_and_reports_status(env):
     assert '_lichtv_dependency' not in values
 
 
-def test_missing_source_accepts_own_reference_or_returns_actionable_error(env):
+def test_missing_source_requires_explicit_standalone_or_reference(env):
     owner, _, studio, _ = env
     runtime = studio.app.state.account_runtime
     runtime.catalog.append(reference_plan(REFERENCE_WORKFLOW))
@@ -70,7 +70,9 @@ def test_missing_source_accepts_own_reference_or_returns_actionable_error(env):
     asset=upload(owner)
     url='/studio-api/canvas/assets/'+asset+'/content'
     fallback=owner.post('/accounts/jobs',json=body | {'images':[url]})
-    assert fallback.is_success,fallback.text
+    assert fallback.status_code==409 and fallback.json()['detail']['code']=='continuity_source_missing'
+    standalone=owner.post('/accounts/jobs',json=body | {'images':[url],'skip_continuity':True})
+    assert standalone.is_success,standalone.text
     selected=owner.post(base+'/select-reference',json={'enabled':True,'frame':'upload','reference_asset_id':asset})
     assert selected.is_success,selected.text
     data=selected.json()['project']['nodes'][1]

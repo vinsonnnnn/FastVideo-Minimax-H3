@@ -274,7 +274,7 @@ export function createNodeCanvas({toast,modal,refresh}) {
         <div class="nc-continuity"><label>镜头接续参考<select data-nc-continuity aria-label="镜头接续参考" ${control}>${options.map(([key,label])=>`<option value="${key}" ${node.continuity===key?'selected':''}>${label}</option>`).join('')}</select></label>
           <button type="button" class="ws-button" data-nc-frame="prepare" ${locked||!['last','random'].includes(node.continuity)?'disabled':''}>预提参考帧</button>
           <button type="button" class="ws-button" data-nc-frame="choose" ${control}>自由选帧 / 上传图片</button>
-          <small>${node.continuity!=='off'?'接续帧占用图9':'可用上一镜头尾帧或自选图片'}</small></div>
+          <small>${node.continuity!=='off'?(refs[8]?'已接续 · 图9':'待提帧 · 提交时自动带入上一镜头尾帧'):'未接续 · 可选上一镜头尾帧或自选图片'}</small></div>
         <div class="nc-reference-slots">${refs.map((ref,index)=>{
           const asset=state.assets.find(a=>a.id===ref?.id);
           const src=asset?.url||(ref?'/studio-api/canvas/assets/'+encodeURIComponent(ref.id)+'/content':'');

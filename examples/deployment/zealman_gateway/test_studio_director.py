@@ -74,6 +74,8 @@ def test_continuity_waits_extracts_real_frame_and_updates_ninth_slot(env,monkeyp
     ready=json.loads(accounts.rows('SELECT payload FROM jobs WHERE id=?',(child['id'],))[0]['payload'])
     assert '_lichtv_dependency' not in ready and ready['input_values']['ref_image_8']=='owned-frame.png'
     assert '<Picture 9>' in ready['input_values']['prompt']
+    saved=runtime.canvas.project(user['id'],project['id'])['nodes'][1]
+    assert saved['images'][8]['id']==saved['continuity_frame']['asset_id']
     frame=runtime.director.frame(user['id'],parent['id'],'last',0)
     assert Path(frame['local_file']).read_bytes().startswith(b'\x89PNG')
     assert runtime.director.frame(user['id'],parent['id'],'last',0)['id']==frame['id']
@@ -144,4 +146,43 @@ def test_one_click_credit_ceiling_blocks_paid_jobs(env):
     for _ in range(6):studio.app.state.production_runs.tick(run['id'])
     result=one.get('/production/runs').json()['items'][0]
     assert result['status']=='error' and '超过' in result['state']['error']
+    assert one.get('/accounts/jobs').json()['items']==[]
+
+
+def test_script_style_and_custom_skills_chain_to_storyboard_without_gpu(env):
+    one,_,studio,patch=env
+    provider(one)
+    script=one.post('/scripts',json={'title':'归家','text':'第一场 厨房\n母亲端碗，望向门外。','style_id':'ink'}).json()
+    project=one.post('/canvas/import-script',json={'script_id':script['id']}).json()['project']
+    assert project['visual_style']['id']=='ink'
+    novel=one.post('/documents/paste',json={'kind':'novel','title':'归家原著','text':'母亲在家等候。'}).json()
+    calls=mocked(studio,patch,'第一场，母亲在家等候。')
+    adapted=one.post('/adapt',json={'novel_id':novel['id'],'custom_skill':'留出两秒停顿'})
+    assert adapted.is_success and adapted.json()['custom_skill_used']
+    assert '留出两秒停顿' in calls[0][1]['messages'][0]['content']
+
+    assets={'assets':[{'key':'mother','kind':'character','name':'母亲','description':'灰色短发'}]}
+    lines=json.dumps({'type':'character','name':'母亲','desc':'灰色短发'},ensure_ascii=False)+'\n'+json.dumps(
+        {'no':1,'duration':5,'prompt':full_prompt().replace('@母亲','@{mother}')},ensure_ascii=False)
+    results=iter((assets,lines))
+    seen=[]
+    def respond(_,suffix,payload):
+        seen.append(payload['messages'][0]['content'])
+        value=next(results)
+        return {'choices':[{'message':{'content':json.dumps(value,ensure_ascii=False) if isinstance(value,dict) else value},
+                            'finish_reason':'stop'}]}
+    studio.app.state.story_services['remote_json']=respond
+    patch.setattr(studio,'remote_json',respond)
+    run=one.post('/production/runs',json={'project_id':project['id'],'style_id':'ink','stop_after':'storyboard',
+               'render_asset_images':False,'idempotency_key':'script-assets-shots','asset_skill':'强化服装信息',
+               'storyboard_skill':'使用平视镜头'})
+    assert run.is_success,run.text
+    runner=studio.app.state.production_runs
+    for _ in range(4):runner.tick(run.json()['id'])
+    record=one.get('/production/runs').json()['items'][0]
+    assert record['status']=='done',record
+    saved=studio.app.state.canvas.project(one.get('/accounts/me').json()['user']['id'],project['id'])
+    assert saved['asset_custom_skill_used'] and saved['director_custom_skill_used']
+    assert saved['nodes'][0]['asset_keys']==['mother']
+    assert '强化服装信息' in seen[0] and '使用平视镜头' in seen[1]
     assert one.get('/accounts/jobs').json()['items']==[]

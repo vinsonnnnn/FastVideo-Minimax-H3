@@ -101,10 +101,10 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       <p class="ws-helper">已接入：家庭短剧·表情渐变与台词语气 Skill。生成剧本使用已配置的文本API；长篇按章节选取原文。</p>
       <div class="ws-document-list">${state.scripts.map(s=>`<button class="ws-document ${script?.id===s.id?'selected':''}" data-ws-action="open-script" data-id="${s.id}"><span class="ws-document-icon">${icon('script')}</span><span><strong>${esc(s.title)}</strong><small>${count(s.text.length)} 字 · ${new Date(s.updated_at).toLocaleDateString('zh-CN')}</small></span></button>`).join('')||'<p class="ws-list-empty">还没有保存的剧本</p>'}</div>
       ${button('配置文本模型','text-models','settings')}</aside>
-      <article class="ws-panel ws-editor">${script?`<header class="ws-editor-header"><div class="ws-editor-title"><span class="ws-tag">${script.source_kind==='novel_copy_draft'?'原文草稿 · 待改编':script.source_kind==='creative_brief'?'创意草稿 · 待完善':script.source_kind==='editable_case_template'?'案例副本 · 可编辑':'剧本正文'}</span><input id="ws-script-title" aria-label="剧本名称" maxlength="120" value="${esc(script.title)}"></div><div>${button(state.busy==='save'?'保存中…':'保存剧本','save-script','save',true,state.busy==='save'?'disabled':'')}</div></header>
+      <article class="ws-panel ws-editor">${script?`<header class="ws-editor-header"><div class="ws-editor-title"><span class="ws-tag">${script.source_kind==='novel_copy_draft'?'原文草稿 · 待改编':script.source_kind==='creative_brief'?'创意草稿 · 待完善':script.source_kind==='editable_case_template'?'案例副本 · 可编辑':'剧本正文'}</span>${script.visual_style?`<small class="ws-tag">风格 · ${esc(script.visual_style.name)}</small>`:''}<input id="ws-script-title" aria-label="剧本名称" maxlength="120" value="${esc(script.title)}"></div><div>${button(state.busy==='save'?'保存中…':'保存剧本','save-script','save',true,state.busy==='save'?'disabled':'')}</div></header>
       <div class="ws-writing-bar"><span>场次 · 内外景 · 动作 · 对白 · 镜头建议</span><span id="ws-script-count">${count(script.text.length)} 字</span></div>
       <textarea id="ws-script-text" class="ws-script-text" spellcheck="false" placeholder="在这里写下第一场戏…">${esc(script.text)}</textarea>
-      <footer class="ws-editor-footer"><div>${button('导出TXT','download-script','download')}${button('导出分镜CSV','download-scenes','grid')}${button('删除','delete-script','trash')}</div><div>${button('下一步：风格','script-assets','image',true)}${button('分镜编辑','open-batch','grid')}</div></footer><p class="ws-helper ws-editor-tip">先建立角色、场景和道具资产图，再将剧本拆为分镜；分镜会携带已关联的参考图进入H3视频画布。</p>`:
+      <footer class="ws-editor-footer"><div>${button('导出TXT','download-script','download')}${button('导出分镜CSV','download-scenes','grid')}${button('删除','delete-script','trash')}</div><div>${button('AI 建资产并拆分镜','script-chain','sparkle',true)}${button('手动制作','script-assets','image')}${button('分镜编辑','open-batch','grid')}</div></footer><p class="ws-helper ws-editor-tip">先建立角色、场景和道具资产图，再将剧本拆为分镜；分镜会携带已关联的参考图进入H3视频画布。</p>`:
       empty('script','给你的故事，写下第一场戏','新建空白剧本，或从左侧选取原著建立草稿。',button('新建剧本','new-script','plus',true))}</article></section>`;
   }
   function imageReferences(workflow) {
@@ -273,13 +273,14 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     });
   }
   function paste(kind){modal('粘贴'+(kind==='novel'?'小说':'剧本'),`<label class="ws-label">名称<input name="title" required maxlength="120" placeholder="输入作品名称"></label><label class="ws-label">正文<textarea name="text" rows="14" required maxlength="${kind==='novel'?2000000:500000}" placeholder="直接粘贴完整正文；小说最多200万字，剧本最多50万字。"></textarea></label><footer><button type="submit" class="ws-button ws-primary">保存${kind==='novel'?'小说':'剧本'}</button></footer>`,async form=>{const item=await request('/documents/paste',json('POST',{kind,title:form.elements.title.value,text:form.elements.text.value}));if(kind==='novel')state.novel=item;else state.script=item;await load();go(kind==='novel'?'novels':'scripts');toast('正文已保存');});}
-  function adaptDialog(){
+  async function adaptDialog(){
     if(!state.novel)throw Error('请先选择原著');
     const selected=state.stage_models?.script||state.defaults.text;if(!selected){modelDialog('text');toast('请配置文本模型并设为默认，再用 Skill 改编',true);return;}
     const length=state.novel.text.length;
-    modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。</p><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
+    const styles=await styleChoices();
+    modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。</p>${styles}<label class="ws-label">自定义编剧 Skill（可选）<textarea name="custom_skill" maxlength="3000" rows="3"></textarea></label><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
       const start=Number(form.elements.start.value)-1,end=Number(form.elements.end.value);if(end<=start||end-start>30000)throw Error('每批请选择1–30000字原文');
-      const result=await request('/adapt',json('POST',{novel_id:state.novel.id,provider_id:selected.provider_id,model:selected.model,skill_id:'family-drama-expressive-script',source_start:start,source_end:end,episodes:Number(form.elements.episodes.value),episode_seconds:Number(form.elements.seconds.value),instructions:form.elements.instructions.value}));state.script=result;await load();go('scripts');toast('剧本已生成并关联原著，可继续建立资产图');
+      const result=await request('/adapt',json('POST',{novel_id:state.novel.id,provider_id:selected.provider_id,model:selected.model,skill_id:'family-drama-expressive-script',style_id:form.elements.style_id.value||null,custom_skill:form.elements.custom_skill.value,source_start:start,source_end:end,episodes:Number(form.elements.episodes.value),episode_seconds:Number(form.elements.seconds.value),instructions:form.elements.instructions.value}));state.script=result;await load();go('scripts');toast('剧本已生成并关联原著，可继续建立资产图');
     });
   }
   async function saveScript(){
@@ -295,9 +296,17 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     if(state.novel.text.length>500000){modal('选择带入剧本的原文范围',`<p class="ws-helper">原著超过单份剧本50万字，请明确选择范围；不会自动截断。</p><label class="ws-label">从第几个字开始<input name="start" type="number" min="1" value="1" required></label><label class="ws-label">到第几个字<input name="end" type="number" min="1" max="${state.novel.text.length}" value="30000" required></label><footer><button type="submit" class="ws-button ws-primary">带入所选原文</button></footer>`,async form=>finish({source_start:Number(form.elements.start.value)-1,source_end:Number(form.elements.end.value)}));return;}
     await finish({});
   }
+  async function styleChoices(){
+    const {items}=await request('/production/styles');
+    return `<label class="ws-label">剧本风格<select name="style_id"><option value="">稍后选风格</option>${items.map(style=>`<option value="${esc(style.id)}">${esc(style.name)}</option>`).join('')}</select></label>`;
+  }
   async function createScript(novel=null){
     if(novel){state.novel=novel;await continueNovel(true);return;}
-    state.script=await request('/scripts',json('POST',{title:'未命名剧本',text:'',novel_id:null}));await load();go('scripts');
+    const options=await styleChoices();
+    modal('新建剧本',`<label class="ws-label">剧本名称<input name="title" required maxlength="120" value="未命名剧本"></label>${options}<footer><button type="submit" class="ws-button ws-primary">创建剧本</button></footer>`,async form=>{
+      state.script=await request('/scripts',json('POST',{title:form.elements.title.value,text:'',novel_id:null,style_id:form.elements.style_id.value||null}));
+      await load();go('scripts');
+    });
   }
   function downloadText(filename,text,type='text/plain;charset=utf-8'){
     const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -490,7 +499,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       }
       case 'paste-novel':paste('novel');break;
       case 'paste-script':paste('script');break;
-      case 'novel-adapt':adaptDialog();break;
+      case 'novel-adapt':await adaptDialog();break;
       case 'open-novel':state.novel=await request('/novels/'+element.dataset.id);refresh();break;
       case 'delete-novel':if(confirm('删除这份原著？已有剧本和项目保留，并解除原著关联。')){await request('/novels/'+state.novel.id+'?detach=true',{method:'DELETE'});state.novel=null;await load();refresh();toast('原著已删除，已有剧本与项目已保留');}break;
       case 'novel-to-script':await continueNovel();break;
@@ -501,6 +510,18 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       case 'delete-script':if(confirm('删除当前剧本？')){await request('/scripts/'+state.script.id,{method:'DELETE'});state.script=null;await load();}break;
       case 'download-script':downloadText(state.script.title+'.txt',state.script.text);break;
       case 'download-scenes':{const rows=sceneRows(state.script.text);const cell=s=>'"'+String(s).replaceAll('"','""')+'"';downloadText(state.script.title+'-分镜.csv','\uFEFF序号,镜头描述,建议秒数\n'+rows.map(row=>[row.index,cell(row.text),5].join(',')).join('\n'),'text/csv;charset=utf-8');break;}
+      case 'script-chain':{
+        if(!state.script?.text.trim())throw Error('请先填写剧本正文');
+        await saveScript();
+        const {project}=await request('/canvas/import-script',json('POST',{script_id:state.script.id}));
+        if(project.storyboard_ready)throw Error('该项目已有正式分镜，请从分镜页明确选择是否重新生成');
+        const key=globalThis.crypto?.randomUUID?.()||'script-chain-'+Date.now();
+        modal('从剧本自动建立资产和分镜',`<p class="ws-helper">来源：${esc(state.script.title)}。先提取人物、场景、道具，再安排分镜并关联资产条目。可选先生成缺失的资产图，再进入分镜。</p><label class="ws-helper"><input type="checkbox" name="asset_images"> 先生成缺失的资产图</label>${project.visual_style?'':await styleChoices()}<label class="ws-label">自定义资产 Skill（可选）<textarea name="asset_skill" maxlength="3000" rows="2"></textarea></label><label class="ws-label">自定义分镜 Skill（可选）<textarea name="storyboard_skill" maxlength="3000" rows="2"></textarea></label><footer><button type="submit" class="ws-button ws-primary">启动后台制作</button></footer>`,async form=>{
+          await request('/production/runs',json('POST',{project_id:project.id,style_id:project.visual_style?.id||form.elements.style_id?.value||'cinematic',
+            stop_after:'storyboard',render_asset_images:form.elements.asset_images.checked,asset_skill:form.elements.asset_skill.value,storyboard_skill:form.elements.storyboard_skill.value,idempotency_key:key}));
+          go('production-run');
+        });break;
+      }
       case 'script-assets':
       case 'open-batch':{if(!state.script)throw Error('请先选择剧本');await saveScript();const result=await request('/canvas/import-script',json('POST',{script_id:state.script.id}));if(name==='script-assets')await openAssets(state.script.id);else await openStoryboard(state.script.id);break;}
       case 'text-models':modelDialog('text');break;
@@ -525,7 +546,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       case 'image-undo':state.imagePrompt=state.previousImagePrompt;state.previousImagePrompt='';refresh();break;
       case 'image-prompts':await imagePrompts();break;
       case 'generate-image':await generateImage();break;
-      case 'adapt-script':{const id=document.querySelector('#ws-source-novel').value;if(!id)throw Error('请先选择原著');state.novel=await request('/novels/'+id);adaptDialog();break;}
+      case 'adapt-script':{const id=document.querySelector('#ws-source-novel').value;if(!id)throw Error('请先选择原著');state.novel=await request('/novels/'+id);await adaptDialog();break;}
       case 'refresh-videos':await refreshVideos();break;
       case 'select-video':{const url=element.dataset.url;const index=state.selectedVideos.indexOf(url);if(index>=0)state.selectedVideos.splice(index,1);else if(state.selectedVideos.length<12)state.selectedVideos.push(url);else throw new Error('单次最多导出12个镜头');state.draft=null;refresh();break;}
       case 'add-video':{const url=state.videoURL.trim();if(!url.startsWith('/output/')&&!url.startsWith('/api/comfy/view?'))throw new Error('请粘贴当前面板的 /output/ 路径或产出预览地址');if(!state.videos.some(v=>v.url===url)){const clip={url,filename:decodeURIComponent(url.split('?')[0].split('/').pop()),title:'手动加入的成片'};state.manualVideos.unshift(clip);state.videos.unshift(clip);}state.videoURL='';if(state.selectedVideos.length<12&&!state.selectedVideos.includes(url))state.selectedVideos.push(url);refresh();break;}

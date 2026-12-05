@@ -21,6 +21,10 @@ class RunInput(BaseModel):
     max_video_credits:int=Field(default=120,ge=0,le=600)
     continuity:str=Field(default='off',pattern='^(off|last|random)$')
     stop_after:str=Field(default='export',pattern='^(script|assets|storyboard|video|export)$')
+    render_asset_images: bool=True
+    script_skill: str=Field(default='',max_length=3000)
+    asset_skill: str=Field(default='',max_length=3000)
+    storyboard_skill: str=Field(default='',max_length=3000)
     draft_root:str=Field(default='C:/Drafts',max_length=400)
     source_start:int=Field(default=0,ge=0)
     source_end:int|None=None
@@ -55,7 +59,7 @@ class Runs:
         with self.accounts.transaction() as db:
             old=db.execute('SELECT * FROM production_runs WHERE user_id=? AND idem=?',(user['id'],body.idempotency_key)).fetchone()
             if old:
-                if old['request_json']!=raw:raise HTTPException(409,'同一制作标识内容不同')
+                if RunInput.model_validate_json(old['request_json'])!=body:raise HTTPException(409,'同一制作标识内容不同')
                 return self.public(dict(old))
             if db.execute("SELECT 1 FROM production_runs WHERE user_id=? AND status IN ('queued','working','waiting')",(user['id'],)).fetchone():raise HTTPException(409,'当前已有一条制作流程在执行，请先暂停')
             identifier=secrets.token_hex(16);stamp=time.time()
@@ -89,7 +93,7 @@ class Runs:
                         if body.project_id:state['project_id']=body.project_id
                         else:
                             provider,model=self.app.state.story.model(ModelChoice(), stage='script')
-                            script=self.app.state.story.services['adapt']({'novel_id':body.novel_id,'provider_id':provider['id'],'model':model,'source_start':body.source_start,'source_end':body.source_end,'style_id':body.style_id})
+                            script=self.app.state.story.services['adapt']({'novel_id':body.novel_id,'provider_id':provider['id'],'model':model,'source_start':body.source_start,'source_end':body.source_end,'style_id':body.style_id,'custom_skill':body.script_skill})
                             state['script_id']=script['id'];state['project_id']=self.runtime.canvas.import_script(user['id'],script['id'])['project']['id']
                             style=self.app.state.creative_library.style(user['id'],body.style_id)
                             self.app.state.story.mutate(user['id'],state['project_id'],lambda p:p.update(visual_style=style))
@@ -104,9 +108,9 @@ class Runs:
                     self.save(identifier,state,'assets');return
                 if stage=='assets':
                     if not project.get('production_assets'):
-                        project=self.app.state.production_actions['assets'](user,AssetPlan(script_id=project['script_id'],project_id=project['id']))['project']
+                        project=self.app.state.production_actions['assets'](user,AssetPlan(script_id=project['script_id'],project_id=project['id'],custom_skill=body.asset_skill))['project']
                     missing=[a['key'] for a in project['production_assets'] if not a.get('image_ids')]
-                    if not missing:self.save(identifier,state,'storyboard','done' if body.stop_after=='assets' else 'waiting');return
+                    if not missing or not body.render_asset_images:self.save(identifier,state,'storyboard','done' if body.stop_after=='assets' else 'waiting');return
                     if len(missing)>20:raise HTTPException(422,'一键制作最多20项资产，请在资产图模块分批生成')
                     if not state.get('asset_job_ids'):
                         default='' if any(plan['id'].startswith('API-T4') for plan in self.runtime.catalog) else 'API-B18-Qwenimage2.1'
@@ -121,7 +125,7 @@ class Runs:
                     if 0 < raw < len(shots):
                         raise HTTPException(409,'当前分镜含手工编辑和原文草稿，请先在分镜页处理原文草稿')
                     if not project.get('storyboard_ready') or raw:
-                        project=self.app.state.production_actions['storyboard'](user,StoryboardPlan(project_id=project['id'],shot_count=body.shot_count,seconds=body.seconds,skill_id='h3-storyboard-director'))['project']
+                        project=self.app.state.production_actions['storyboard'](user,StoryboardPlan(project_id=project['id'],shot_count=body.shot_count,seconds=body.seconds,skill_id='h3-storyboard-director',custom_skill=body.storyboard_skill))['project']
                     self.save(identifier,state,'video','done' if body.stop_after=='storyboard' else 'waiting');return
                 if stage=='video':
                     nodes=[n for n in project['nodes'] if n['type']=='api']

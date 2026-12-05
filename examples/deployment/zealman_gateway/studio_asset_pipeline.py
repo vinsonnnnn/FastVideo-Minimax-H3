@@ -290,7 +290,9 @@ class AssetPipeline:
         if not text.strip() or len(text) > 30000:
             raise HTTPException(400, '单次资产分析需1–30000字，请按集拆分剧本或分镜')
         style = style_for(project or {})
-        result = self.story.ask(body, skill_prompt(style), json.dumps({'script': text, 'style': style,
+        instructions=skill_prompt(style)
+        if body.custom_skill.strip():instructions+="\n自定义 Skill 补充要求（沿用既有资产 JSON 格式）："+body.custom_skill.strip()
+        result = self.story.ask(body, instructions, json.dumps({'script': text, 'style': style,
                       'existing_assets': (project or {}).get('production_assets', [])}, ensure_ascii=False), stage='assets')
         try:
             items = AssetSave(items=result['assets']).items
@@ -322,6 +324,7 @@ class AssetPipeline:
             if len(previous) > 100:
                 raise HTTPException(422, '合并后超过100项资产，请拆分项目')
             current['asset_skill'] = SKILL_ID
+            current['asset_custom_skill_used'] = bool(body.custom_skill.strip())
             current['asset_extraction'] = {'script_id': script['id'], 'source': body.source,
                     'script_sha256': hashlib.sha256(text.encode()).hexdigest(), 'style': style, 'at': time.time()}
             link_script_drafts(current, self.canvas, account['id'])

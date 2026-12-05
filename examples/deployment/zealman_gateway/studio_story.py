@@ -64,6 +64,7 @@ class AssetSpec(BaseModel):
 
 
 class AssetPlan(ModelChoice):
+    custom_skill: str = Field(default="",max_length=3000)
     script_id:str
     project_id:str|None=None
     source:str=Field(default='script',pattern='^(script|storyboard)$')
@@ -84,6 +85,7 @@ class AssetImageJobs(BaseModel):
 
 
 class StoryboardPlan(ModelChoice):
+    custom_skill: str = Field(default="",max_length=3000)
     skill_id:str|None=None
     project_id:str
     mode: Literal['semantic','sentence','time','count'] = 'semantic'
@@ -280,7 +282,13 @@ class Story:
             previous={n['id']:n for n in project['nodes']}
             valid={a['key']:a for a in project.get('production_assets',[])}
             nodes=[];identifiers=set()
+            from studio_director import aliases, asset_mentions
+            mapping=aliases(project)
             for index,shot in enumerate(shots):
+                _, mentions=asset_mentions(shot.prompt,mapping)
+                referenced=[mapping[name]['key'] for name in mentions]
+                if len(set([*shot.asset_keys,*referenced]))>9:
+                    raise HTTPException(422,'单镜头最多关联 9 项资产')
                 if set(shot.asset_keys)-valid.keys():raise HTTPException(422,'分镜包含未登记的资产，请先完善资产清单')
                 identifier=shot.id or 'shot_'+secrets.token_hex(12)
                 if identifier in identifiers:raise HTTPException(422,'分镜标识不能重复')
@@ -301,7 +309,7 @@ class Story:
                         raise HTTPException(422, '该工作流未开放此分辨率')
                     api['megapixels'] = shot.quality
                 node={**old,'id':identifier,'type':'api','title':shot.title or f'镜头{index+1}','prompt':shot.prompt,
-                      'asset_keys':list(dict.fromkeys(shot.asset_keys)),'api':api,'folderName':str(index+1),
+                      'asset_keys':list(dict.fromkeys([*shot.asset_keys,*referenced])),'api':api,'folderName':str(index+1),
                       'x':old.get('x',40+(index%2)*1220),'y':old.get('y',40+(index//2)*800),'status':old.get('status','idle'),
                       'images':old.get('images',[None]*9),'audios':old.get('audios',[None]*3),'videos':old.get('videos',[None])}
                 if shot.duration_reason is not None:node['duration_reason']=shot.duration_reason

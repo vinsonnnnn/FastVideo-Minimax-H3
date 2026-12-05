@@ -359,8 +359,13 @@ def install(app, accounts, runtime, user):
                 selected=next((plan for plan in plans if plan['id']==settings.workflow),None)
                 if settings.workflow and not selected:
                     raise HTTPException(422,'所选工作流已不可用，请重新选择')
+                from studio_director import continuity_prompt,supports_continuity
+                linked=shot.continuity!='off'
+                if linked and refs[8]:
+                    prompt=continuity_prompt(prompt)
                 def supports(plan):
-                    return (not plan.get('reference_required') or images) and len(images)<=image_capacity(plan)
+                    return (not plan.get('reference_required') or images) and len(images)<=image_capacity(plan) and (
+                        not linked or supports_continuity(plan))
                 if selected and not supports(selected):
                     raise HTTPException(422,'所选工作流与当前参考图槽位不匹配，请调整参考图或切换工作流')
                 options=sorted((p for p in plans if supports(p)),key=lambda p:bool(p.get('reference_required'))!=bool(images))

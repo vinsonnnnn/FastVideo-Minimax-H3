@@ -446,7 +446,7 @@ class Fleet:
             value = payload['input_values'].get(alias, values.get(alias))
             if plan.get('postprocess') and alias=='ref_video_0':
                 value=self.upload_video_output(job['user_id'],value,node)
-            elif field.startswith('ref_image_') or field in ('image', 'image_path'):
+            elif alias.startswith('ref_image_') or field.startswith('ref_image_') or field in ('image', 'image_path'):
                 value = self.upload_reference(job['user_id'], value, node)
                 first = first or value
             if key == plan.get('duration_key'):
