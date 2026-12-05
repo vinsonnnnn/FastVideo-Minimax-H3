@@ -4,6 +4,12 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;',
 const fmt = value => Number(value || 0).toLocaleString('zh-CN');
 const money = cents => '¥' + (cents / 100).toFixed(2);
 const stamp = value => new Date(value * 1000).toLocaleString('zh-CN');
+const creditRoles=['admin','operations_admin','support'];
+const creditKinds={signup_bonus:'注册赠送',internal_grant:'内部加分',internal_reclaim:'内部回收',grant_expired:'赠送到期',topup:'充值',generation:'生成扣费',refund:'退款',admin_adjustment:'历史调整'};
+const creditOptions=Object.entries(creditKinds).map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
+const videoTime=value=>{const seconds=Math.floor(value/2);return (seconds>=60?Math.floor(seconds/60)+' 分 ':'')+seconds%60+' 秒';};
+const expiry=value=>{const hours=Math.max(0,Math.ceil((value-Date.now()/1000)/3600));return hours?`剩余 ${Math.floor(hours/24)} 天 ${hours%24} 小时`:'已到期';};
+const dateFilter=(form,keys)=>{const params=new URLSearchParams();for(const key of keys){const value=form.elements[key]?.value;if(value)params.set(key,['after','before'].includes(key)?new Date(value).getTime()/1000:value);}return params;};
 const labels = {queued:'排队中',preparing:'准备素材',submitting:'正在提交',running:'生成中',done:'已完成',failed:'失败 · 已退款',cancelled:'已取消 · 已退款',review:'待管理员核对'};
 
 export function createMembership({toast, modal, refresh, openView}) {
@@ -34,12 +40,12 @@ export function createMembership({toast, modal, refresh, openView}) {
   }
   function renderAccount() {
     document.querySelectorAll('[data-action="account"]').forEach(el => {
-      el.textContent = state.user ? `${fmt(state.user.credits)} 积分 · ${state.user.username}` : '登录 / 注册';
+      el.textContent = state.user ? `${fmt(state.user.credits)} 积分 · ${state.user.username}${state.unread?' · '+state.unread+' 条积分提醒':''}` : '登录 / 注册';
       el.classList.add('mb-account');el.setAttribute('aria-label','账号与积分');
     });
     document.querySelectorAll('[data-software-admin]').forEach(el=>el.hidden=!['admin','software_admin'].includes(state.user?.role));
-    document.body.classList.toggle('member-admin', state.user?.role === 'admin');
-    document.querySelectorAll('[data-members-admin]').forEach(el => el.hidden=state.user?.role!=='admin');
+    document.body.classList.toggle('member-admin', creditRoles.includes(state.user?.role));
+    document.querySelectorAll('[data-members-admin]').forEach(el => el.hidden=!creditRoles.includes(state.user?.role));
   }
   function isolateCanvas(userId) {
     const previous=localStorage.getItem('lichtv-canvas-owner');
@@ -50,11 +56,11 @@ export function createMembership({toast, modal, refresh, openView}) {
   }
   async function bootstrap() {
     state.config = await api('/public');
-    try {const data=await api('/me');state.user=data.user;state.csrf=data.csrf;} catch {state.user=null;state.csrf='';}
+    try {const data=await api('/me');state.user=data.user;state.csrf=data.csrf;state.unread=data.credit_notifications||0;} catch {state.user=null;state.csrf='';}
     isolateCanvas(state.user?.id||'');renderAccount();return state.user;
   }
   function auth(register=false) {
-    const dialog=modal(register?'创建 LichTV 账号':'欢迎回到 LichTV',`<p class="st-dialog-note">${register?`前100名注册用户，每人赠送100万积分。当前剩余 ${state.config?.bonus_places_remaining ?? '…'} 个名额，注册成功时以服务器记录为准。`:'登录后管理你的作品、任务与积分。'}</p><label class="st-field">账号<input name="username" autocomplete="username" minlength="3" maxlength="32" required placeholder="3–32位字母、数字或中文"></label><label class="st-field">密码<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" minlength="10" maxlength="128" required placeholder="至少10位"></label><p class="st-dialog-note">视频生成按提交时长计费：每秒2积分；执行失败自动退回。</p><footer><button type="button" class="st-button" data-switch>${register?'已有账号，去登录':'创建账号'}</button><button type="submit" class="st-button st-button-white">${register?'注册并领取奖励':'登录'}</button></footer>`, async form => {
+    const dialog=modal(register?'创建 LichTV 账号':'欢迎回到 LichTV',`<p class="st-dialog-note">${register?'符合条件的新用户注册即到账 1,000 积分，有效期 5 天。每个设备仅限一次，发放以服务端校验为准。':'登录后管理你的作品、任务与积分。'}</p><label class="st-field">账号<input name="username" autocomplete="username" minlength="3" maxlength="32" required placeholder="3–32位字母、数字或中文"></label><label class="st-field">密码<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" minlength="10" maxlength="128" required placeholder="至少10位"></label><p class="st-dialog-note">视频生成按提交时长计费：每秒2积分；执行失败自动退回。</p><footer><button type="button" class="st-button" data-switch>${register?'已有账号，去登录':'创建账号'}</button><button type="submit" class="st-button st-button-white">${register?'创建账号':'登录'}</button></footer>`, async form => {
       const data=await api(register?'/register':'/login',{username:form.elements.username.value,password:form.elements.password.value});
       state.user=data.user;state.csrf=data.csrf;location.reload();
     });
@@ -64,8 +70,8 @@ export function createMembership({toast, modal, refresh, openView}) {
   async function enter(view) {
     state.view=view;
     if(!requireLogin())return;
-    if(view==='wallet'){state.wallet=await api('/wallet');state.user=state.wallet.user;}
-    else if(view==='members-admin'){if(state.user.role!=='admin')throw Error('需要管理员权限');state.admin=await api('/admin');}
+    if(view==='wallet'){state.wallet=await api('/wallet');state.user=state.wallet.user;if(state.unread){await api('/wallet/notifications/read',{});state.unread=0;}}
+    else if(view==='members-admin'){if(!creditRoles.includes(state.user.role))throw Error('需要积分管理权限');state.admin=await api('/admin');}
     else {const [jobs,workflows]=await Promise.all([api('/jobs'),api('/workflows')]);state.jobs=jobs.items;state.queue=jobs.queue_size;state.userConcurrency=jobs.user_concurrency;state.workflows=workflows.items;}
     renderAccount();refresh();
   }
@@ -73,7 +79,27 @@ export function createMembership({toast, modal, refresh, openView}) {
   function wallet() {
     const data=state.wallet;
     if(!data)return '<p class="mb-empty">正在读取积分账户…</p>';
-    return `<div class="mb-heading"><div><span class="ws-eyebrow">YOUR ACCOUNT</span><h1>我的积分</h1><p>${esc(state.user.username)} · ${state.user.signup_seq?`第 ${state.user.signup_seq} 位注册用户`:'管理员账号'}</p></div><div><button class="ws-button" data-mb="password">修改密码</button> <button class="ws-button" data-mb="logout">退出登录</button></div></div><section class="mb-balance"><div><span>可用积分</span><strong>${fmt(state.user.credits)}</strong><p>每秒2积分 · 5秒视频消耗10积分 · 1分钟消耗120积分</p></div><span class="mb-balance-mark">L</span></section><h2>积分套餐</h2><div class="mb-packages">${data.packages.map(p=>`<button data-mb-package="${p.id}"><span>${fmt(p.credits)} <small>积分</small></span><strong>${money(p.price_cents)}</strong><em>创建充值订单 →</em></button>`).join('')}</div><p class="mb-note">支付宝、微信扫码订单在支付确认后自动到账。待配置渠道暂不可付款；人工订单仍由管理员核实收款。</p>${state.lastOrder?`<div class="mb-order-notice">${esc(state.lastOrder.message)}<br>订单号：<code>${esc(state.lastOrder.id)}</code> · ${money(state.lastOrder.price_cents)} / ${fmt(state.lastOrder.credits)}积分</div>`:''}<h2>充值订单</h2><div class="mb-table-wrap"><table><thead><tr><th>订单号 / 时间</th><th>积分</th><th>金额</th><th>方式 / 状态</th><th>操作</th></tr></thead><tbody>${data.orders.map(o=>`<tr><td><code>${esc(o.id)}</code><small>${stamp(o.created_at)}</small></td><td>${fmt(o.credits)}</td><td>${money(o.price_cents)}</td><td>${({alipay:'支付宝',wechatpay:'微信支付',manual:'人工核实'})[o.channel||'manual']} · ${o.status==='paid'?'已到账':o.status==='closed'?'已关闭':o.channel==='manual'?'待核实收款':'待付款'}</td><td><button class="ws-button" data-payment-order="${o.id}">${o.status==='paid'?'查看订单':'付款 / 查单'}</button></td></tr>`).join('')||'<tr><td colspan="5">暂无订单</td></tr>'}</tbody></table></div><h2>积分明细</h2><div class="mb-table-wrap"><table><thead><tr><th>时间</th><th>说明</th><th>变动</th><th>余额</th></tr></thead><tbody>${data.ledger.map(l=>`<tr><td>${stamp(l.created_at)}</td><td>${esc(l.reason)}</td><td class="${l.delta>0?'mb-positive':''}">${l.delta>0?'+':''}${fmt(l.delta)}</td><td>${fmt(l.balance)}</td></tr>`).join('')||'<tr><td colspan="4">暂无积分明细</td></tr>'}</tbody></table></div>`;
+    return `<div class="mb-heading"><div><span class="ws-eyebrow">YOUR ACCOUNT</span><h1>我的积分</h1><p>${esc(state.user.username)} · ${state.user.internal?'内部账号':'LichTV 账号'}</p></div><div><button class="ws-button" data-mb="password">修改密码</button> <button class="ws-button" data-mb="logout">退出登录</button></div></div><section class="mb-balance"><div><span>可用积分</span><strong>${fmt(state.user.credits)}</strong><p>每秒2积分 · 5秒视频消耗10积分 · 1分钟消耗120积分</p></div><span class="mb-balance-mark">L</span></section>${walletLots(data.wallet)}<p class="mb-note">注册赠送仅用于生成，不可转让、提现或开票，不计入充值活动。</p><h2>积分套餐</h2><div class="mb-packages">${data.packages.map(p=>`<button data-mb-package="${p.id}"><span>${fmt(p.credits)} <small>积分</small></span><strong>${money(p.price_cents)}</strong><em>创建充值订单 →</em></button>`).join('')}</div><p class="mb-note">套餐积分为付费积分，永不过期。支付宝、微信扫码订单在支付确认后自动到账。待配置渠道暂不可付款；人工订单仍由管理员核实收款。</p>${state.lastOrder?`<div class="mb-order-notice">${esc(state.lastOrder.message)}<br>订单号：<code>${esc(state.lastOrder.id)}</code> · ${money(state.lastOrder.price_cents)} / ${fmt(state.lastOrder.credits)}积分</div>`:''}<h2>充值订单</h2><div class="mb-table-wrap"><table><thead><tr><th>订单号 / 时间</th><th>积分</th><th>金额</th><th>方式 / 状态</th><th>操作</th></tr></thead><tbody>${data.orders.map(o=>`<tr><td><code>${esc(o.id)}</code><small>${stamp(o.created_at)}</small></td><td>${fmt(o.credits)}</td><td>${money(o.price_cents)}</td><td>${({alipay:'支付宝',wechatpay:'微信支付',manual:'人工核实'})[o.channel||'manual']} · ${o.status==='paid'?'已到账':o.status==='closed'?'已关闭':o.channel==='manual'?'待核实收款':'待付款'}</td><td><button class="ws-button" data-payment-order="${o.id}">${o.status==='paid'?'查看订单':'付款 / 查单'}</button></td></tr>`).join('')||'<tr><td colspan="5">暂无订单</td></tr>'}</tbody></table></div><h2>积分明细</h2>${ledgerFilter(false)}<div class="mb-table-wrap"><table><thead><tr><th>时间</th><th>说明</th><th>变动</th><th>余额</th></tr></thead><tbody>${data.ledger.map(l=>`<tr><td>${stamp(l.created_at)}</td><td>${esc(l.reason)}</td><td class="${l.delta>0?'mb-positive':''}">${l.delta>0?'+':''}${fmt(l.delta)}</td><td>${fmt(l.balance)}</td></tr>`).join('')||'<tr><td colspan="4">暂无积分明细</td></tr>'}</tbody></table></div>`;
+  }
+  function walletLots(wallet={}) {
+    const names={signup:'注册赠送',paid:'充值积分',internal:'内部赠送'};
+    const cards=Object.entries(names).map(([source,name])=>{
+      const lot=wallet.lots?.find(item=>item.source===source);
+      const ttl=lot?.next_expiry?expiry(lot.next_expiry):source==='paid'||lot?.permanent?'永久有效':source==='signup'?'到账起 5 天':'按发放批次';
+      const permanent=lot?.next_expiry&&lot?.permanent?` · 其中 ${fmt(lot.permanent)} 永久有效`:'';
+      return `<article><span>${name}</span><strong>${fmt(lot?.credits)}</strong><small>${ttl}${permanent}</small><p>约可生成 ${videoTime(lot?.credits||0)} 视频</p></article>`;
+    }).join('');
+    return `<div class="mb-credit-pools">${cards}</div>${wallet.historical?`<p class="mb-note">历史余额 ${fmt(wallet.historical)} 积分 · 原有效期保留</p>`:''}${wallet.notifications?.map(n=>`<p class="mb-order-notice">${stamp(n.created_at)} · ${names[n.source]}到期提醒 · 当时剩余 ${fmt(n.credits)} 积分，可生成约 ${videoTime(n.credits)} 视频 · 到期时间 ${stamp(n.expires_at)}</p>`).join('')||''}`;
+  }
+  function ledgerFilter(admin) {
+    const filter=admin?state.creditFilter:state.walletFilter;
+    const fields=admin?`<label>账号 <input name="account" value="${esc(filter?.get('account'))}"></label><label>操作人 <input name="actor" value="${esc(filter?.get('actor'))}"></label>`:'';
+    const dates=['after','before'].map((key,i)=>{
+      const value=filter?.get(key);
+      const date=value?new Date(+value*1000-new Date(+value*1000).getTimezoneOffset()*60000).toISOString().slice(0,16):'';
+      return `<label>${i?'至':'从'} <input type="datetime-local" name="${key}" value="${date}"></label>`;
+    }).join('');
+    return `<form class="mb-credit-filter" data-credit-filter="${admin?'admin':'wallet'}">${fields}<label>类型 <select name="kind"><option value="">全部</option>${creditOptions.replace(`value="${filter?.get('kind')}"`,`value="${filter?.get('kind')}" selected`)}</select></label>${dates}<button class="ws-button">筛选</button>${admin?`<a class="ws-button" href="/studio-api/accounts/admin/credits/ledger?export=true&${esc(filter?.toString()||'')}">导出 CSV</a>`:''}</form>`;
   }
   function resultLinks(result) {
     const links=new Set();
@@ -110,7 +136,9 @@ export function createMembership({toast, modal, refresh, openView}) {
   }
   function admin() {
     const data=state.admin;if(!data)return '<p class="mb-empty">正在加载用户管理…</p>';
-    return `<div class="mb-heading"><div><span class="ws-eyebrow">ADMINISTRATION</span><h1>用户管理</h1><p>账号、积分调整与人工收款核验，操作均保留积分流水。</p></div><div><button class="ws-button" data-payment-setup>支付配置状态</button> <button class="ws-button" data-mb="reload">刷新</button></div></div><h2>注册用户 <small>${data.users.filter(u=>u.signup_seq).length} / 奖励名额100</small></h2><div class="mb-table-wrap"><table><thead><tr><th>账号 / 注册序号</th><th>积分余额</th><th>状态</th><th>管理</th></tr></thead><tbody>${data.users.map(u=>`<tr><td>${esc(u.username)}<small>${u.signup_seq?'第'+u.signup_seq+'位':'管理员'}</small></td><td>${fmt(u.credits)}</td><td>${u.status==='active'?'正常':'已停用'}</td><td><button class="ws-button" data-mb-adjust="${u.id}">调整积分</button> ${u.role!=='admin'?`<button class="ws-button" data-mb-user="${u.id}" data-status="${u.status==='active'?'disabled':'active'}">${u.status==='active'?'停用':'启用'}</button>`:''}</td></tr>`).join('')}</tbody></table></div><h2>充值核验</h2><div class="mb-table-wrap"><table><thead><tr><th>账号 / 订单</th><th>套餐</th><th>金额</th><th>操作</th></tr></thead><tbody>${data.orders.map(o=>`<tr><td>${esc(o.username)}<small><code>${o.id}</code></small></td><td>${fmt(o.credits)}积分</td><td>${money(o.price_cents)}</td><td>${o.status==='paid'?'已入账':o.channel&&o.channel!=='manual'?`<span>${o.channel==='alipay'?'支付宝':'微信支付'}</span> <button class="ws-button" data-payment-admin-refresh="${o.id}">向平台查单</button>`:`<button class="ws-button ws-primary" data-mb-confirm="${o.id}">核实收款并入账</button>`}</td></tr>`).join('')||'<tr><td colspan="4">暂无充值订单</td></tr>'}</tbody></table></div>${data.review_jobs.length?`<h2>需核对的GPU任务</h2><p class="mb-note">提交响应中断的任务不会自动重试或退款。先核对GPU队列和历史，避免重复生成。</p>${data.review_jobs.map(j=>`<article class="mb-review"><code>${j.id}</code><p>执行节点：${esc(j.node_id||'primary')} · GPU任务号：${esc(j.prompt_id||'未确认')}</p><p>${esc(j.error)}</p><button class="ws-button" data-mb-resolve="${j.id}">登记GPU任务号 / 核实退款</button></article>`).join('')}`:''}<h2>最近积分流水</h2><div class="mb-table-wrap"><table><thead><tr><th>账号</th><th>说明</th><th>变动</th><th>时间</th></tr></thead><tbody>${data.ledger.map(l=>`<tr><td>${esc(l.username)}</td><td>${esc(l.reason)}</td><td>${l.delta>0?'+':''}${fmt(l.delta)}</td><td>${stamp(l.created_at)}</td></tr>`).join('')}</tbody></table></div>`;
+    const superuser=state.user.role==='admin';
+    if(state.user.role==='support')return `<h1>积分流水</h1>${ledgerFilter(true)}${creditLedger(data.ledger)}`;
+    return `<div class="mb-heading"><div><span class="ws-eyebrow">ADMINISTRATION</span><h1>用户管理</h1><p>账号、积分调整与人工收款核验，操作均保留积分流水。</p></div><div><button class="ws-button" data-payment-setup>支付配置状态</button> <button class="ws-button" data-mb="reload">刷新</button></div></div><div class="pd-actions"><button class="ws-button" data-mb="credit-batch">CSV 批量加分</button> <button class="ws-button" data-mb="credit-internal">导入内部账号</button> <button class="ws-button" data-mb="credit-report">积分成本与转化</button> ${superuser?'<button class="ws-button" data-mb="credit-audit">审计与风控告警</button>':''}</div><h2>用户账号</h2><div class="mb-table-wrap"><table><thead><tr><th>账号 / 角色</th><th>积分余额</th><th>状态</th><th>管理</th></tr></thead><tbody>${data.users.map(u=>`<tr><td>${esc(u.username)}<small>${u.internal?'内部账号':esc(u.role)}</small></td><td>${fmt(u.credits)}</td><td>${u.status==='active'?'正常':'已停用'}</td><td><button class="ws-button" data-mb-adjust="${u.id}">调整积分</button> ${superuser&&['member','operations_admin','support'].includes(u.role)?`<button class="ws-button" data-credit-staff="${u.id}">员工权限</button>`: ''} ${superuser&&u.role==='member'?`<button class="ws-button" data-mb-user="${u.id}" data-status="${u.status==='active'?'disabled':'active'}">${u.status==='active'?'停用':'启用'}</button>`:''}</td></tr>`).join('')}</tbody></table></div><div ${superuser?'':'hidden'}><h2>充值核验</h2><div class="mb-table-wrap"><table><thead><tr><th>账号 / 订单</th><th>套餐</th><th>金额</th><th>操作</th></tr></thead><tbody>${data.orders.map(o=>`<tr><td>${esc(o.username)}<small><code>${o.id}</code></small></td><td>${fmt(o.credits)}积分</td><td>${money(o.price_cents)}</td><td>${o.status==='paid'?'已入账':o.channel&&o.channel!=='manual'?`<span>${o.channel==='alipay'?'支付宝':'微信支付'}</span> <button class="ws-button" data-payment-admin-refresh="${o.id}">向平台查单</button>`:`<button class="ws-button ws-primary" data-mb-confirm="${o.id}">核实收款并入账</button>`}</td></tr>`).join('')||'<tr><td colspan="4">暂无充值订单</td></tr>'}</tbody></table></div>${data.review_jobs.length?`<h2>需核对的GPU任务</h2><p class="mb-note">提交响应中断的任务不会自动重试或退款。先核对GPU队列和历史，避免重复生成。</p>${data.review_jobs.map(j=>`<article class="mb-review"><code>${j.id}</code><p>执行节点：${esc(j.node_id||'primary')} · GPU任务号：${esc(j.prompt_id||'未确认')}</p><p>${esc(j.error)}</p><button class="ws-button" data-mb-resolve="${j.id}">登记GPU任务号 / 核实退款</button></article>`).join('')}`:''}</div><h2>积分流水</h2>${ledgerFilter(true)}<div class="mb-table-wrap"><table><thead><tr><th>账号</th><th>说明</th><th>变动</th><th>时间</th></tr></thead><tbody>${data.ledger.map(l=>`<tr><td>${esc(l.username)}</td><td>${esc(l.reason)}</td><td>${l.delta>0?'+':''}${fmt(l.delta)}</td><td>${stamp(l.created_at)}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function render(view) {state.view=view;return `<div class="mb-workspace">${view==='wallet'?wallet():view==='members-admin'?admin():view==='video-create'?createVideo():jobs()}</div>`;}
   setInterval(async()=>{
@@ -142,6 +170,21 @@ export function createMembership({toast, modal, refresh, openView}) {
     document.querySelector('#mb-cost').textContent=fmt(cost);return cost;
   }
   document.addEventListener('input',e=>{const form=e.target.closest('#mb-generation');if(form){for(const key of ['prompt','seconds','mode','workflow','quality','ratio'])state.draft[key]=form.elements[key].value;estimate(form);if(e.target.name==='workflow')refresh();}});
+  function creditLedger(rows) {
+    return `<div class="mb-table-wrap"><table><thead><tr><th>账号</th><th>操作人</th><th>说明</th><th>变动</th><th>时间</th></tr></thead><tbody>${rows.map(l=>`<tr><td>${esc(l.username)}</td><td>${esc(l.operator||'系统')}</td><td>${esc(l.reason)}</td><td>${l.delta>0?'+':''}${fmt(l.delta)}</td><td>${stamp(l.created_at)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  document.addEventListener('submit',async e=>{
+    const form=e.target;
+    if(!form.dataset.creditFilter)return;
+    e.preventDefault();
+    try {
+      const admin=form.dataset.creditFilter==='admin';
+      const filter=dateFilter(form,['account','actor','kind','after','before']);
+      if(admin){state.creditFilter=filter;state.admin.ledger=(await api('/admin/credits/ledger?'+filter)).items;}
+      else{state.walletFilter=filter;state.wallet=await api('/wallet?'+filter);}
+      refresh();
+    }catch(error){toast(error.message);}
+  });
   document.addEventListener('submit',async e=>{
     if(e.target.id!=='mb-generation')return;e.preventDefault();
     if(state.busy)return;
@@ -161,7 +204,7 @@ export function createMembership({toast, modal, refresh, openView}) {
     finally{state.busy=false;button.disabled=false;button.textContent='提交生成任务 →';}
   });
   document.addEventListener('click',async e=>{
-    const target=e.target.closest('[data-mb],[data-mb-package],[data-mb-cancel],[data-mb-adjust],[data-mb-user],[data-mb-confirm],[data-mb-resolve]');
+    const target=e.target.closest('[data-mb],[data-mb-package],[data-mb-cancel],[data-mb-adjust],[data-mb-user],[data-mb-confirm],[data-mb-resolve],[data-credit-staff]');
     if(!target)return;
     try {
       if(target.dataset.mb==='logout'){await api('/logout',{});isolateCanvas('');localStorage.removeItem('lichtv-last-image');sessionStorage.removeItem('lichtv-last-image');location.reload();return;}
@@ -173,7 +216,41 @@ export function createMembership({toast, modal, refresh, openView}) {
       if(target.dataset.mbPackage){const packageInfo=state.wallet.packages.find(p=>p.id===target.dataset.mbPackage);checkout.choose(packageInfo,state.wallet.payment_channels||state.config.payment_channels||[]);return;}
       if(target.dataset.mbCancel){await api('/jobs/'+target.dataset.mbCancel+'/cancel',{});await bootstrap();await enter(state.view);return;}
       if(target.dataset.mbUser){await api('/admin/users/'+target.dataset.mbUser+'/status',{status:target.dataset.status});await enter('members-admin');return;}
-      if(target.dataset.mbAdjust){const id=target.dataset.mbAdjust,key=requestId();modal('调整用户积分','<label class="st-field">积分变动（正数增加，负数扣减）<input name="delta" type="number" required></label><label class="st-field">调整原因<input name="reason" minlength="4" maxlength="200" required></label><footer><button type="submit" class="ws-button ws-primary">记录调整</button></footer>',async form=>{await api('/admin/users/'+id+'/adjust',{delta:Number(form.elements.delta.value),reason:form.elements.reason.value,idempotency_key:key});await bootstrap();await enter('members-admin');});return;}
+      if(target.dataset.mb==='credit-internal'){
+        modal('导入内部账号','<label class="st-field">每行一个用户 ID 或账号（手机号形式的账号可填手机号）<textarea name="rows" required></textarea></label><footer><button class="ws-button">标记内部账号</button></footer>',async form=>{
+          await api('/admin/credits/internal',{accounts:form.elements.rows.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)});await enter('members-admin');
+        });return;
+      }
+      if(target.dataset.mb==='credit-batch'){
+        const key=requestId();
+        modal('CSV 批量加分','<p>列顺序为账号、额度、有效期、理由。有效期留空为永久，日期使用带时区的 ISO 8601 格式。</p><label class="st-field">CSV 文件<input type="file" name="file" accept=".csv,text/csv" required></label><footer><button class="ws-button">预校验</button></footer>',async form=>{
+          const file=form.elements.file.files[0];if(!file||file.size>350000)throw Error('请选择有效的 CSV 文件');
+          const csv_text=await file.text(), summary=await api('/admin/credits/batch',{csv_text});
+          if(!window.confirm(`确认发放 ${summary.count} 条、合计 ${fmt(summary.credits)} 积分？按套餐参考价折合 ${money(summary.estimated_cents)}。`))return;
+          await api('/admin/credits/batch',{csv_text,confirmation:summary.confirmation,idempotency_key:key});await enter('members-admin');
+        });return;
+      }
+      if(target.dataset.creditStaff){
+        modal('设置员工权限','<label class="st-field">角色<select name="role"><option value="member">普通用户</option><option value="support">客服（只能查流水）</option><option value="operations_admin">运营管理员</option></select></label><footer><button class="ws-button">保存权限</button></footer>',async form=>{
+          await api('/admin/credits/staff/'+target.dataset.creditStaff,{role:form.elements.role.value});await enter('members-admin');
+        });return;
+      }
+      if(target.dataset.mb==='credit-report'){
+        const data=await api('/admin/credits/report');
+        modal('积分成本与转化',`<p>内部发放 ${fmt(data.internal.issued)} · 回收 ${fmt(data.internal.reclaimed)} · 已完成任务消耗 ${fmt(data.internal.consumed)} 积分</p><p>消耗按套餐参考价折合 ${money(data.internal.estimated_cents)}。</p><p>对外注册 ${fmt(data.funnel.registrations)} 人 · 已付费 ${fmt(data.funnel.paid_users)} 人</p>`);return;
+      }
+      if(target.dataset.mb==='credit-audit'){
+        const data=await api('/admin/credits/audit');
+        modal('积分审计与风控告警',`<div class="mb-table-wrap"><table><thead><tr><th>时间</th><th>账号 / 操作人</th><th>变动</th><th>用途</th><th>IP</th></tr></thead><tbody>${data.items.map(l=>`<tr><td>${stamp(l.created_at)}</td><td>${esc(l.username)} / ${esc(l.operator)}</td><td>${fmt(l.delta)}</td><td>${l.alert?'⚠ 超阈值 · ':''}${esc(l.reason)}</td><td>${esc(l.ip)}</td></tr>`).join('')}</tbody></table></div>`);return;
+      }
+      if(target.dataset.mbAdjust){
+        const id=target.dataset.mbAdjust,key=requestId();
+        modal('调整内部赠送积分','<label class="st-field">积分变动（正数增加，负数回收）<input name="delta" type="number" min="-1000000" max="1000000" required></label><label class="st-field">有效期（留空为永久）<input name="expiry" type="datetime-local"></label><label class="st-field">用途理由<input name="reason" minlength="4" maxlength="200" required></label><footer><button class="ws-button ws-primary">预览并确认</button></footer>',async form=>{
+          const delta=Number(form.elements.delta.value), expiry=form.elements.expiry.value;
+          if(!window.confirm(`确认${delta>0?'发放':'回收'} ${fmt(Math.abs(delta))} 积分？`))return;
+          await api('/admin/users/'+id+'/adjust',{delta,reason:form.elements.reason.value,expires_at:expiry?new Date(expiry).toISOString():null,confirmed:true,idempotency_key:key});await enter('members-admin');
+        });return;
+      }
       if(target.dataset.mbConfirm){const id=target.dataset.mbConfirm;modal('核实收款并充值','<p class="st-dialog-note">仅在实际收款且金额与订单一致时确认。不可用同一笔收款为多个订单充值。</p><label class="st-field">实际收款流水号<input name="receipt" minlength="4" maxlength="120" required></label><label class="mb-checkbox"><input name="verified" type="checkbox" required> 已核实实际到账金额与订单一致</label><footer><button type="submit" class="ws-button ws-primary">确认入账</button></footer>',async form=>{await api('/admin/orders/'+id+'/confirm',{receipt:form.elements.receipt.value,verified_received:form.elements.verified.checked});await enter('members-admin');});return;}
       if(target.dataset.mbResolve){const id=target.dataset.mbResolve;modal('核对GPU任务','<label class="st-field">GPU prompt_id（已实际提交时填写）<input name="prompt"></label><label class="mb-checkbox"><input type="checkbox" name="notrunning"> 已核实GPU队列和历史，确认该任务没有执行，允许退款</label><footer><button type="submit" class="ws-button ws-primary">保存核对结果</button></footer>',async form=>{await api('/admin/jobs/'+id+'/resolve',{prompt_id:form.elements.prompt.value,confirmed_not_running:form.elements.notrunning.checked});await enter('members-admin');});}
     }catch(error){toast(error.message);}

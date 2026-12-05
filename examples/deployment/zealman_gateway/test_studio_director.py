@@ -89,7 +89,7 @@ def test_failed_continuity_parent_refunds_only_child_once(env):
     accounts.finish(parent['id'],False)
     row=accounts.rows('SELECT * FROM jobs WHERE id=?',(child['id'],))[0]
     assert runtime.director.ready(row) is False and runtime.director.ready(row) is False
-    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+    assert one.get('/accounts/me').json()['user']['credits']==1_000
 
 
 def test_paused_run_cannot_resume_over_another_active_run(env):
@@ -133,7 +133,7 @@ def test_one_click_run_persists_and_stops_at_storyboard(env):
     for _ in range(5):runner.tick(run['id'])
     result=one.get('/production/runs').json()['items'][0]
     assert result['status']=='done' and result['stage']=='video'
-    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+    assert one.get('/accounts/me').json()['user']['credits']==1_000
 
 
 def test_one_click_credit_ceiling_blocks_paid_jobs(env):

@@ -1,0 +1,372 @@
+{
+  "info": {
+    "name": "LichTV 视频生成 API v1",
+    "description": "配置实际 HTTPS 地址和测试密钥。上传时在 Body 中为 file 选择一张本地图片。按需执行查询和取消。联调幂等重放时可把 idempotency_key 设成固定值，新任务请清空或更换。签名下载地址随查询动态填入。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{api_key}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://api-test.example.com",
+      "type": "string"
+    },
+    {
+      "key": "api_key",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "idempotency_key",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "asset_id_1",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "asset_id_2",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "task_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "video_url",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "获取档位和参数",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/v1/workflows"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "上传参考图 1",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/v1/assets",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": []
+            },
+            {
+              "key": "purpose",
+              "type": "text",
+              "value": "character"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"asset_id_1\", pm.response.json().asset_id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "上传参考图 2",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/v1/assets",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": []
+            },
+            {
+              "key": "purpose",
+              "type": "text",
+              "value": "character"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 201\", () => pm.response.to.have.status(201));",
+              "if (pm.response.code === 201) pm.collectionVariables.set(\"asset_id_2\", pm.response.json().asset_id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "查询参考图",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/v1/assets/{{asset_id_1}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "提交 00",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotency_key}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/video-jobs",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"workflow_type\": \"00\",\n  \"prompt\": \"雨夜街头，霓虹灯反射在积水上，镜头横移。\",\n  \"duration\": 5,\n  \"aspect_ratio\": \"16:9\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 202\", () => pm.response.to.have.status(202));",
+              "if (pm.response.code === 202) pm.collectionVariables.set(\"task_id\", pm.response.json().task_id);"
+            ]
+          }
+        },
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get(\"idempotency_key\")) pm.variables.set(\"idempotency_key\", pm.variables.replaceIn(\"{{$guid}}\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "提交 22",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotency_key}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/video-jobs",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"workflow_type\": \"22\",\n  \"prompt\": \"两人在诊室低声交谈。\",\n  \"reference_asset_ids\": [\n    \"{{asset_id_1}}\",\n    \"{{asset_id_2}}\"\n  ],\n  \"duration\": 10,\n  \"aspect_ratio\": \"9:16\",\n  \"workflow_params\": {\n    \"multi_shot\": 2,\n    \"dialogue\": [\n      {\n        \"speaker\": \"图1\",\n        \"line\": \"你早就知道了吗？\"\n      },\n      {\n        \"speaker\": \"图2\",\n        \"line\": \"我也是刚听说的。\"\n      }\n    ]\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 202\", () => pm.response.to.have.status(202));",
+              "if (pm.response.code === 202) pm.collectionVariables.set(\"task_id\", pm.response.json().task_id);"
+            ]
+          }
+        },
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get(\"idempotency_key\")) pm.variables.set(\"idempotency_key\", pm.variables.replaceIn(\"{{$guid}}\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "提交 24",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotency_key}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/video-jobs",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"workflow_type\": \"24\",\n  \"prompt\": \"图1中的角色推开书房门，停顿后回望。\",\n  \"reference_asset_ids\": [\n    \"{{asset_id_1}}\"\n  ],\n  \"duration\": 5,\n  \"aspect_ratio\": \"9:16\",\n  \"resolution\": \"720p\",\n  \"workflow_params\": {\n    \"camera_motion\": \"push_in\"\n  },\n  \"metadata\": {\n    \"episode\": \"01\",\n    \"shot\": \"03\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 202\", () => pm.response.to.have.status(202));",
+              "if (pm.response.code === 202) pm.collectionVariables.set(\"task_id\", pm.response.json().task_id);"
+            ]
+          }
+        },
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get(\"idempotency_key\")) pm.variables.set(\"idempotency_key\", pm.variables.replaceIn(\"{{$guid}}\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "查询最近提交的任务",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/v1/video-jobs/{{task_id}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200 && pm.response.json().result?.video_url) pm.collectionVariables.set(\"video_url\", pm.response.json().result.video_url);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "列出任务",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/v1/video-jobs?limit=20"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "下载最近查询到的成片",
+      "request": {
+        "method": "GET",
+        "url": "{{video_url}}",
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"返回 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "取消最近提交的任务",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/v1/video-jobs/{{task_id}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"已取消、正在取消或已经终态\", () => pm.expect([200, 202, 409]).to.include(pm.response.code));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

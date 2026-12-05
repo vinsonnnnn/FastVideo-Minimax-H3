@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from studio_ratios import IMAGE_RATIOS, ORIGINAL_RATIOS, VIDEO_RATIOS, video_dimensions
+from studio_wallet import BONUS, DEVICE_COOKIE, GRANT_ROLES, READ_ROLES, Wallet, expiration, ledger_rows, request_ip
 
 CURRENT_USER = contextvars.ContextVar('lichtv_user', default=None)
 PACKAGES = [{'id': 'p20', 'credits': 20, 'price_cents': 200},
@@ -92,6 +93,7 @@ class Accounts:
                 if field not in columns:
                     db.execute('ALTER TABLE jobs ADD COLUMN '+field+' '+kind)
         self.path.chmod(0o600)
+        self.wallet = Wallet(self)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
@@ -116,7 +118,7 @@ class Accounts:
 
     @staticmethod
     def public(user):
-        return {key: user[key] for key in ('id', 'username', 'role', 'status', 'signup_seq', 'credits', 'created_at')}
+        return {key: user[key] for key in ('id', 'username', 'role', 'status', 'signup_seq', 'credits', 'created_at')} | {'internal': bool(dict(user).get('internal'))}
 
     def limit(self, key, maximum, window):
         with self.transaction() as db:
@@ -128,6 +130,9 @@ class Accounts:
             db.execute('INSERT OR REPLACE INTO rate_limits VALUES(?,?,?)', (key, count, until))
 
     def change(self, db, user_id, delta, kind, reference, reason, actor=None):
+        return self.wallet.change(db, user_id, delta, kind, reference, reason, actor)
+
+    def record_change(self, db, user_id, delta, kind, reference, reason, actor=None):
         if db.execute('SELECT 1 FROM ledger WHERE reference=?', (reference,)).fetchone():
             return False
         row = db.execute('UPDATE users SET credits=credits+? WHERE id=? AND credits+?>=0 RETURNING credits',
@@ -138,7 +143,7 @@ class Accounts:
                    (user_id, delta, row['credits'], kind, reference, reason, actor, time.time()))
         return True
 
-    def register(self, username, password, admin=False):
+    def register(self, username, password, admin=False, *, device=None, ip=None):
         username = username.strip()
         if not re.fullmatch(r'[\w\-\u4e00-\u9fff]{3,32}', username) or not 10 <= len(password) <= 128:
             raise HTTPException(422, '账号须为3–32位字母、数字、中文或下划线；密码须为10–128位')
@@ -151,8 +156,8 @@ class Accounts:
                     sequence = db.execute("UPDATE counters SET value=value+1 WHERE name='registrations' RETURNING value").fetchone()[0]
                 db.execute('INSERT INTO users(id,username,normalized,password,role,signup_seq,created_at) VALUES(?,?,?,?,?,?,?)',
                            (user_id, username, username.casefold(), encoded, 'admin' if admin else 'member', sequence, time.time()))
-                if sequence and sequence <= 100:
-                    self.change(db, user_id, 1_000_000, 'signup_bonus', 'signup:' + user_id, f'前100名注册奖励，第{sequence}名')
+                if sequence:
+                    self.wallet.register(db, user_id, username.casefold(), device, ip, time.time())
         except sqlite3.IntegrityError:
             raise HTTPException(409, '该账号已注册') from None
         return self.public(self.rows('SELECT * FROM users WHERE id=?', (user_id,))[0])
@@ -162,7 +167,13 @@ class Accounts:
             return None
         rows = self.rows('SELECT u.*,s.csrf FROM users u JOIN sessions s ON s.user_id=u.id '
                          "WHERE s.token=? AND s.expires>? AND u.status='active'", (digest(token), time.time()))
-        return rows[0] if rows else None
+        if not rows:
+            return None
+        account=rows[0]
+        self.wallet.reconcile(account['id'])
+        latest=self.rows("""SELECT credits, EXISTS(SELECT 1 FROM credit_internal WHERE name=users.normalized)
+                            AS internal FROM users WHERE id=?""",(account['id'],))[0]
+        return account | latest
 
     def new_session(self, user_id):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
@@ -171,13 +182,13 @@ class Accounts:
             db.execute('INSERT INTO sessions VALUES(?,?,?,?)', (digest(token), user_id, csrf, time.time() + SESSION_SECONDS))
         return token, csrf
 
-    def create_job(self, user, body, payload, seconds, node_aliases=()):
+    def create_job(self, user, body, payload, seconds, node_aliases=(), *, partner_job=False):
         fingerprint=dict(body)
         for key in ('script_id','project_id','scene_id','asset_key','images','reference_strength','asset_view','video_media_id','style_id','skip_continuity'):
             if not fingerprint.get(key):fingerprint.pop(key,None)
         content = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
         body_hash = digest(content)
-        cost = seconds * 2
+        cost = 0 if partner_job else seconds * 2
         with self.transaction() as db:
             existing = db.execute('SELECT * FROM jobs WHERE user_id=? AND idem=?', (user['id'], body['idempotency_key'])).fetchone()
             if existing:
@@ -196,7 +207,8 @@ class Accounts:
             if active >= 30:
                 raise HTTPException(429, '待处理任务最多30个，请等待完成')
             job_id = secrets.token_hex(16)
-            self.change(db, user['id'], -cost, 'generation', 'job:' + job_id, f'视频{seconds}秒 × 2积分' if cost else '图像生成（暂不扣视频积分）')
+            if not partner_job:
+                self.change(db, user['id'], -cost, 'generation', 'job:' + job_id, f'视频{seconds}秒 × 2积分' if cost else '图像生成（暂不扣视频积分）')
             stamp = time.time()
             db.execute('INSERT INTO jobs(id,user_id,idem,body_hash,workflow,seconds,cost,payload,status,created_at,updated_at) '
                        "VALUES(?,?,?,?,?,?,?,?, 'queued',?,?)", (job_id, user['id'], body['idempotency_key'], body_hash,
@@ -204,6 +216,8 @@ class Accounts:
             if payload.get('_lichtv_image_style'):
                 body={**body,'image_style':payload['_lichtv_image_style']}
             context={key:body.get(key) for key in ('script_id','project_id','scene_id','asset_key','node_graph_id','node_shot_id','asset_view','video_media_id','image_style') if body.get(key)}
+            if partner_job:
+                context['partner_executor'] = True
             db.execute('UPDATE jobs SET input_json=? WHERE id=?',(content,job_id))
             if context:
                 db.execute('UPDATE jobs SET context_json=? WHERE id=?',(json.dumps(context),job_id))
@@ -230,7 +244,7 @@ class Accounts:
                 self.change(db,row['user_id'],row['cost'],'refund','refund:'+job_id,'取消任务')
                 db.execute("UPDATE jobs SET status='cancelled',updated_at=?,wait_reason=NULL WHERE id=?",(time.time(),job_id))
                 return False
-            if not success:
+            if not success and not json.loads(dict(row).get('context_json') or '{}').get('partner_executor'):
                 self.change(db, row['user_id'], row['cost'], 'refund', 'refund:' + job_id, '任务失败，积分退回')
             db.execute('UPDATE jobs SET status=?,result=?,error=?,updated_at=? WHERE id=?',
                        ('done' if success else 'failed', json.dumps(result) if result else None, error, time.time(), job_id))
@@ -305,7 +319,9 @@ class ConfirmInput(Input):
 
 
 class Adjustment(Input):
-    delta: StrictInt = Field(ge=-100_000_000, le=100_000_000)
+    delta: StrictInt = Field(ge=-1_000_000, le=1_000_000)
+    expires_at: str | None = None
+    confirmed: bool = False
     reason: str = Field(min_length=4, max_length=200)
     skip_continuity: bool = False
     idempotency_key: str = Field(min_length=8, max_length=100)
@@ -577,6 +593,8 @@ def install(app, root, panel, catalog=None, start_worker=True):
 
     @app.middleware('http')
     async def identity(request: Request, call_next):
+        if getattr(app.state,'partner_video',None) and request.url.path.startswith('/v1/'):
+            return await call_next(request)
         notification = request.url.path in ('/payments/notify/alipay', '/payments/notify/wechatpay')
         public = notification or request.url.path in ('/health', '/version', '/releases', '/accounts/login', '/accounts/register', '/accounts/public')
         identity = accounts.authenticate(request.cookies.get(COOKIE))
@@ -599,10 +617,13 @@ def install(app, root, panel, catalog=None, start_worker=True):
             CURRENT_USER.reset(token)
 
     @app.get('/accounts/public')
-    def public():
-        count = accounts.rows("SELECT value FROM counters WHERE name='registrations'")[0]['value']
-        return {'packages': PACKAGES, 'credits_per_second': 2, 'bonus_credits': 1_000_000,
-                'bonus_places_remaining': max(0, 100 - count),
+    def public(request: Request, response: Response):
+        if not request.cookies.get(DEVICE_COOKIE):
+            device=accounts.wallet.device(None)
+            response.set_cookie(DEVICE_COOKIE,device+'.'+accounts.wallet.sign(device),max_age=5*365*86400,
+                                httponly=True,secure=request.url.scheme=='https' or request.headers.get('x-forwarded-proto')=='https',
+                                samesite='lax',path='/')
+        return {'packages': PACKAGES, 'credits_per_second': 2, 'bonus_credits': BONUS, 'bonus_valid_hours': 120,
                 'payment_mode': 'online_and_manual' if app.state.payments.providers else 'manual_confirmation',
                 'payment_channels': app.state.payments.channels()}
 
@@ -617,7 +638,12 @@ def install(app, root, panel, catalog=None, start_worker=True):
     def register(body: Credentials, request: Request):
         if not app.state.operations.config().get('registration_open',True):raise HTTPException(403,'当前暂停新用户注册')
         accounts.limit('register:' + (request.headers.get('x-real-ip') or request.client.host), 10, 3600)
-        return session_response(request, accounts.register(body.username, body.password))
+        device=accounts.wallet.device(request.cookies.get(DEVICE_COOKIE))
+        response=session_response(request, accounts.register(body.username,body.password,device=device,ip=request_ip(request)))
+        response.set_cookie(DEVICE_COOKIE,device+'.'+accounts.wallet.sign(device),max_age=5*365*86400,
+                            httponly=True,secure=request.url.scheme=='https' or request.headers.get('x-forwarded-proto')=='https',
+                            samesite='lax',path='/')
+        return response
 
     @app.post('/accounts/login')
     def login(body: Credentials, request: Request):
@@ -632,7 +658,9 @@ def install(app, root, panel, catalog=None, start_worker=True):
     @app.get('/accounts/me')
     def me(request: Request):
         account = user(request)
-        return {'user': accounts.public(account), 'csrf': account['csrf']}
+        unread=accounts.rows('SELECT count(*) AS n FROM credit_notifications WHERE user_id=? AND read_at IS NULL',
+                             (account['id'],))[0]['n']
+        return {'user': accounts.public(account), 'csrf': account['csrf'], 'credit_notifications': unread}
 
     @app.post('/accounts/logout')
     def logout(request: Request):
@@ -657,12 +685,21 @@ def install(app, root, panel, catalog=None, start_worker=True):
         return response
 
     @app.get('/accounts/wallet')
-    def wallet(request: Request):
+    def wallet(request: Request, kind: str|None=None, after: float|None=None, before: float|None=None):
         account = user(request)
         return {'user': accounts.public(account), 'packages': PACKAGES,
-                'ledger': accounts.rows('SELECT * FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 100', (account['id'],)),
+                'wallet': accounts.wallet.view(account['id'],account['credits']),
+                'ledger': ledger_rows(accounts,owner=account['id'],kind=kind,after=after,before=before),
                 'orders': [app.state.payments.public_order(row) for row in accounts.rows('SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (account['id'],))],
                 'payment_channels': app.state.payments.channels()}
+
+    @app.post('/accounts/wallet/notifications/read')
+    def read_credit_notifications(request: Request):
+        account=user(request)
+        with accounts.transaction() as db:
+            db.execute('UPDATE credit_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL',
+                       (time.time(),account['id']))
+        return {'ok':True}
 
     @app.post('/accounts/orders')
     def create_order(body: OrderInput, request: Request):
@@ -675,10 +712,16 @@ def install(app, root, panel, catalog=None, start_worker=True):
 
     @app.get('/accounts/admin')
     def dashboard(request: Request):
-        admin(request)
-        return {'users': [accounts.public(row) for row in accounts.rows('SELECT * FROM users ORDER BY created_at DESC')],
-                'orders': accounts.rows('SELECT o.*,u.username FROM orders o JOIN users u ON o.user_id=u.id ORDER BY o.created_at DESC LIMIT 200'),
-                'review_jobs': [accounts.job_public(row) for row in accounts.rows("SELECT * FROM jobs WHERE status='review'")],
+        actor=user(request)
+        if actor['role'] not in READ_ROLES:
+            raise HTTPException(403,'没有积分管理权限')
+        if actor['role']=='support':
+            return {'users':[],'orders':[],'review_jobs':[],'ledger':ledger_rows(accounts)}
+        return {'users': [accounts.public(row) for row in accounts.rows(
+                    'SELECT users.*,EXISTS(SELECT 1 FROM credit_internal WHERE name=users.normalized) AS internal '
+                    'FROM users ORDER BY created_at DESC')],
+                'orders': accounts.rows('SELECT o.*,u.username FROM orders o JOIN users u ON o.user_id=u.id ORDER BY o.created_at DESC LIMIT 200') if actor['role']=='admin' else [],
+                'review_jobs': [accounts.job_public(row) for row in accounts.rows("SELECT * FROM jobs WHERE status='review'")] if actor['role']=='admin' else [],
                 'ledger': accounts.rows('SELECT l.*,u.username FROM ledger l JOIN users u ON l.user_id=u.id ORDER BY l.id DESC LIMIT 200')}
 
     @app.post('/accounts/admin/orders/{order_id}/confirm')
@@ -691,15 +734,26 @@ def install(app, root, panel, catalog=None, start_worker=True):
 
     @app.post('/accounts/admin/users/{user_id}/adjust')
     def adjust(user_id: str, body: Adjustment, request: Request):
-        actor = admin(request)
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403,'没有积分管理权限')
+        if not body.confirmed or not body.delta or len(body.reason.strip())<4 or body.delta<0 and body.expires_at:
+            raise HTTPException(422,'请核对积分、有效期和实际用途后确认')
         with accounts.transaction() as db:
             if not db.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
                 raise HTTPException(404, '账号不存在')
-            reference = 'adjust:' + actor['id'] + ':' + body.idempotency_key
-            old = db.execute('SELECT * FROM ledger WHERE reference=?', (reference,)).fetchone()
-            if old and (old['user_id'] != user_id or old['delta'] != body.delta or old['reason'] != body.reason):
-                raise HTTPException(409, '调整标识与之前操作不一致')
-            accounts.change(db, user_id, body.delta, 'admin_adjustment', reference, body.reason, actor['id'])
+            reference='adjust:'+actor['id']+':'+body.idempotency_key
+            fingerprint=digest(json.dumps([user_id,body.delta,body.expires_at,body.reason]))
+            old=db.execute('SELECT fingerprint FROM credit_operations WHERE reference=?',(reference,)).fetchone()
+            if old:
+                if old[0]!=fingerprint:
+                    raise HTTPException(409,'调整标识与之前操作不一致')
+                return {'ok':True}
+            if db.execute('SELECT 1 FROM ledger WHERE reference=?',(reference,)).fetchone():
+                raise HTTPException(409,'请使用新的调整标识')
+            db.execute('INSERT INTO credit_operations VALUES(?,?)',(reference,fingerprint))
+            accounts.wallet.adjust(db,user_id,body.delta,expiration(body.expires_at),body.reason.strip(),
+                                   actor['id'],request_ip(request),reference)
         return {'ok': True}
 
     @app.post('/accounts/admin/users/{user_id}/status')
@@ -979,6 +1033,10 @@ def install(app, root, panel, catalog=None, start_worker=True):
 
     from studio_payments import install as install_payments
     install_payments(app, accounts, user, admin, start_worker=start_worker)
+    from studio_wallet import install as install_wallet
+    install_wallet(app,accounts,user,admin,runtime,start_worker)
+    from studio_partner_video import install as install_partner_video
+    install_partner_video(app,accounts,runtime,start_worker)
 
     if start_worker:
         @app.on_event('startup')
@@ -993,7 +1051,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Bootstrap one operator account (excluded from first-100 promotion).')
+    parser = argparse.ArgumentParser(description='Bootstrap one operator account (excluded from registration gifts).')
     parser.add_argument('--data-dir', type=Path, required=True)
     parser.add_argument('--username', default='admin')
     parser.add_argument('--credential-file', type=Path, required=True)

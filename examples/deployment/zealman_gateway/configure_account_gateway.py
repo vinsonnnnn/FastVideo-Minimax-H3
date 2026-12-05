@@ -8,6 +8,11 @@ def configure(source, port=None, root=None, api_port=16128):
     if root:
         source = re.sub(r'    root [^;]+;', f'    root {root};', source, count=1)
     source = source.replace('proxy_set_header Host $host;', 'proxy_set_header Host $http_host;')
+    if 'location ^~ /studio-api/v1/' not in source:
+        source = source.replace('    location ^~ /studio-api/ {',
+                                '    location = /studio-api/v1 { return 404; }\n'
+                                '    location ^~ /studio-api/v1/ { return 404; }\n\n'
+                                '    location ^~ /studio-api/ {', 1)
     source = re.sub(r'location \^~ /studio-api/ \{.*?\n    \}', '''location ^~ /studio-api/ {
         proxy_pass http://127.0.0.1:API_PORT/;
         proxy_set_header Host $http_host;

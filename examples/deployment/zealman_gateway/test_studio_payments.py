@@ -139,7 +139,7 @@ def test_qr_preorder_signature_and_idempotency(setup,channel):
     first=order(setup,channel);second=order(setup,channel)
     assert first['id']==second['id'] and len(setup['captured'])==1
     assert len(setup['accounts'].rows('SELECT * FROM orders'))==1
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
     assert setup['client'].get(first['qr_url'].removeprefix('/studio-api')).content.startswith(b'\x89PNG')
     assert setup['other'].get('/payments/orders/'+first['id']).status_code==404
     assert setup['other'].get(first['qr_url'].removeprefix('/studio-api')).status_code==404
@@ -152,7 +152,7 @@ def test_alipay_verified_callback_is_public_and_exactly_once(setup):
     for _ in range(3):
         result=anonymous.post('/payments/notify/alipay',content=body,headers={'Content-Type':'application/x-www-form-urlencoded','Origin':'https://openapi.alipay.com'})
         assert result.status_code==200 and result.text=='success'
-    assert balance(setup)==1_000_100
+    assert balance(setup)==1_100
     assert len(setup['accounts'].rows('SELECT * FROM payment_receipts'))==1
     assert len(setup['accounts'].rows("SELECT * FROM ledger WHERE kind='topup'"))==1
     assert setup['client'].get('/payments/orders/'+created['id']).json()['status']=='paid'
@@ -165,7 +165,7 @@ def test_alipay_wrong_amount_app_merchant_or_order_rejected(setup,changes):
     created=order(setup,'alipay')
     result=setup['client'].post('/payments/notify/alipay',content=alipay_notification(setup,created['id'],**changes))
     assert result.status_code==400
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
     assert setup['accounts'].rows('SELECT * FROM payment_receipts')==[]
 
 
@@ -174,7 +174,7 @@ def test_alipay_tamper_and_duplicate_form_fields_rejected(setup):
     assert setup['client'].post('/payments/notify/alipay',content=body.replace('9.50','0.01')).status_code==400
     assert setup['client'].post('/payments/notify/alipay',content=body+'&total_amount=0.01').status_code==400
     assert setup['client'].post('/payments/notify/alipay',content=body.replace('RSA2','RSA')).status_code==400
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 def test_wechat_aes_gcm_verified_notification_and_replay(setup):
@@ -182,7 +182,7 @@ def test_wechat_aes_gcm_verified_notification_and_replay(setup):
     anonymous=TestClient(setup['app'])
     for _ in range(3):
         assert anonymous.post('/payments/notify/wechatpay',content=raw,headers=headers).status_code==204
-    assert balance(setup)==1_000_100
+    assert balance(setup)==1_100
     assert len(setup['accounts'].rows('SELECT * FROM payment_receipts'))==1
 
 
@@ -192,7 +192,7 @@ def test_wechat_aes_gcm_verified_notification_and_replay(setup):
 def test_wechat_wrong_identity_amount_currency_or_state_rejected(setup,changes):
     created=order(setup,'wechatpay');headers,raw=wechat_notification(setup,wechat_transaction(setup,created['id'],**changes))
     assert setup['client'].post('/payments/notify/wechatpay',content=raw,headers=headers).status_code==400
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 def test_wechat_stale_unknown_key_bad_signature_or_ciphertext(setup):
@@ -202,7 +202,7 @@ def test_wechat_stale_unknown_key_bad_signature_or_ciphertext(setup):
     envelope=json.loads(raw);envelope['resource']['ciphertext']='broken'
     _,valid_headers,corrupt=setup['signed_wechat'](envelope)
     assert setup['client'].post('/payments/notify/wechatpay',content=corrupt,headers=valid_headers).status_code==400
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 @pytest.mark.parametrize('channel',['alipay','wechatpay'])
@@ -212,7 +212,7 @@ def test_signed_query_recovers_missed_notification(setup,channel):
     with setup['accounts'].transaction() as db:db.execute('UPDATE orders SET query_after=0')
     result=setup['client'].post('/payments/orders/'+created['id']+'/refresh',json={})
     assert result.status_code==200 and result.json()['status']=='paid'
-    assert balance(setup)==1_000_100
+    assert balance(setup)==1_100
     assert len(setup['captured'])==2
 
 
@@ -220,7 +220,7 @@ def test_same_provider_receipt_cannot_pay_two_orders(setup):
     one=order(setup,'alipay');two=order(setup,'alipay','another-request-key')
     for created,code in [(one,200),(two,400)]:
         assert setup['client'].post('/payments/notify/alipay',content=alipay_notification(setup,created['id'])).status_code==code
-    assert balance(setup)==1_000_100
+    assert balance(setup)==1_100
     assert setup['payments'].order(two['id'])['status']=='pending'
 
 
@@ -229,7 +229,7 @@ def test_concurrent_callback_and_query_credits_once(setup):
     transaction=setup['payments'].providers['wechatpay'].transaction(wechat_transaction(setup,created['id']))
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         list(pool.map(lambda _: setup['payments'].settle(transaction),range(40)))
-    assert balance(setup)==1_000_100
+    assert balance(setup)==1_100
     assert len(setup['accounts'].rows("SELECT * FROM ledger WHERE kind='topup'"))==1
 
 
@@ -242,7 +242,7 @@ def test_cross_channel_and_manual_confirmation_cannot_bypass(setup):
         setup['accounts'].confirm_order(admin,created['id'],'fake-bank-receipt')
     assert error.value.status_code==409
     assert setup['other'].post('/payments/orders/'+created['id']+'/refresh',json={}).status_code==404
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 def test_expired_qr_still_accepts_late_verified_payment(setup):
@@ -250,7 +250,7 @@ def test_expired_qr_still_accepts_late_verified_payment(setup):
     with setup['accounts'].transaction() as db:db.execute('UPDATE orders SET expires_at=1')
     assert setup['client'].get(created['qr_url'].removeprefix('/studio-api')).status_code==409
     assert setup['client'].post('/payments/notify/alipay',content=alipay_notification(setup,created['id'])).status_code==200
-    assert balance(setup)==1_000_100
+    assert balance(setup)==1_100
 
 
 def test_provider_response_signature_mandatory(setup,monkeypatch):
@@ -258,7 +258,7 @@ def test_provider_response_signature_mandatory(setup,monkeypatch):
     monkeypatch.setattr(pay,'exchange',unsigned)
     created=order(setup,'wechatpay')
     assert created['qr_url'] is None and created['payment_state']=='create_unknown'
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 def test_alipay_exact_raw_response_signature_not_reserialized(setup,monkeypatch):
@@ -290,7 +290,7 @@ def test_signed_query_for_another_order_never_credits(setup,channel):
     setup['queries'][created['id']]=({'out_trade_no':'f'*32,'trade_status':'TRADE_SUCCESS','trade_no':'20261116000000011111','total_amount':'9.50'} if channel=='alipay' else wechat_transaction(setup,'f'*32))
     with setup['accounts'].transaction() as db:db.execute('UPDATE orders SET query_after=0')
     assert setup['client'].post('/payments/orders/'+created['id']+'/refresh',json={}).json()['status']=='pending'
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 def test_lost_precreate_response_recovers_same_order_without_second_credit(setup,monkeypatch):
@@ -305,7 +305,7 @@ def test_lost_precreate_response_recovers_same_order_without_second_credit(setup
     with setup['accounts'].transaction() as db:db.execute('UPDATE orders SET query_after=0')
     result=setup['client'].post('/payments/orders/'+created['id']+'/retry',json={})
     assert result.json()['status']=='paid'
-    assert len(setup['captured'])==2 and balance(setup)==1_000_100
+    assert len(setup['captured'])==2 and balance(setup)==1_100
 
 
 def test_signed_pending_and_closed_notifications_do_not_credit(setup):
@@ -313,14 +313,14 @@ def test_signed_pending_and_closed_notifications_do_not_credit(setup):
     for state in ['WAIT_BUYER_PAY','TRADE_CLOSED']:
         result=setup['client'].post('/payments/notify/alipay',content=alipay_notification(setup,created['id'],trade_status=state))
         assert result.status_code==200
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
     assert setup['payments'].order(created['id'])['status']=='closed'
 
 
 def test_oversized_notification_rejected_without_credit(setup):
     order(setup,'alipay')
     assert setup['client'].post('/payments/notify/alipay',content=b'x'*(pay.MAX_BODY+1)).status_code==413
-    assert balance(setup)==1_000_000
+    assert balance(setup)==1_000
 
 
 def test_old_manual_order_migration_preserves_balance_and_order(tmp_path,monkeypatch):
@@ -331,7 +331,7 @@ def test_old_manual_order_migration_preserves_balance_and_order(tmp_path,monkeyp
     payments=pay.Payments(accounts)
     assert payments.order('legacy')['channel']=='manual'
     assert payments.order('legacy')['price_cents']==950
-    assert accounts.rows('SELECT credits FROM users')[0]['credits']==1_000_000
+    assert accounts.rows('SELECT credits FROM users')[0]['credits']==1_000
     assert accounts.rows('SELECT * FROM payment_receipts')==[]
 
 

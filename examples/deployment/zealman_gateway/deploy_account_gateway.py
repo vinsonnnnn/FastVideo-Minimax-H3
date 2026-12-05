@@ -47,7 +47,7 @@ def main():
     backup = Path('/data/zealman-gateway/backups') / ('accounts-' + stamp)
     backup.mkdir(mode=0o700)
     data, app = base / 'data', base / 'app'
-    modules = ['studio_api.py', 'studio_ratios.py', 'studio_text_queue.py', 'studio_accounts.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'studio_library.py', 'studio_asset_pipeline.py', 'studio_node_canvas.py', 'studio_image_jobs.py', 'studio_release.py', 'product-version.json', 'release-notes.json', 'lab-cases.json', 'build-info.json', 'configure_account_gateway.py']
+    modules = ['studio_api.py', 'studio_ratios.py', 'studio_text_queue.py', 'studio_accounts.py', 'studio_wallet.py', 'studio_payments.py', 'studio_canvas.py', 'studio_story.py', 'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py', 'manage_gpu_nodes.py', 'studio_library.py', 'studio_asset_pipeline.py', 'studio_node_canvas.py', 'studio_image_jobs.py', 'studio_release.py', 'product-version.json', 'release-notes.json', 'lab-cases.json', 'build-info.json', 'configure_account_gateway.py', 'studio_partner_video.py', 'studio_partner_config.py', 'studio_partner_store.py', 'studio_partner_runner.py', 'manage_partner_video.py', 'partner-video.example.json', 'lichtv-partner-api.conf']
     for name in modules:
         if (app / name).exists():
             shutil.copy2(app / name, backup / name)
@@ -56,7 +56,7 @@ def main():
     if (data / 'accounts.sqlite3').exists():
         with sqlite3.connect(data / 'accounts.sqlite3') as source, sqlite3.connect(backup / 'accounts.sqlite3') as target:
             source.backup(target)
-    for name in ['workspace.json', 'workflow-catalog.json', 'gpu-nodes.json']:
+    for name in ['workspace.json', 'workflow-catalog.json', 'gpu-nodes.json', 'partner-video.json']:
         if (data / name).exists():
             shutil.copy2(data / name, backup / name)
     if (data / 'node-catalogs').exists():

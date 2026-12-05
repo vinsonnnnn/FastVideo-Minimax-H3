@@ -137,7 +137,7 @@ def test_two_http_gpus_submit_concurrently_with_capacity_one(pool):
     third = submit(pool)
     pool.fleet.step('primary'); pool.fleet.step('second')
     assert row(pool, third['id'])['status'] == 'queued'
-    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 20
+    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000 - 20
 
 
 def test_capabilities_health_and_remote_external_load_gate_dispatch(pool):
@@ -176,7 +176,7 @@ def test_ambiguous_post_holds_only_its_node_and_never_replays(pool):
     pool.fleet.step('second'); pool.fleet.step('primary'); pool.fleet.step('second')
     assert row(pool, other['id'])['status'] == 'running'
     assert len(pool.first.jobs) == len(pool.second.jobs) == 1
-    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 10
+    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000 - 10
 
 
 def test_drain_keeps_polling_and_routes_waiting_job_to_other_node(pool):
@@ -250,7 +250,7 @@ def test_persistent_poll_outage_holds_without_double_charge_or_migration(pool):
     pool.fleet.step('primary'); pool.fleet.step('second')
     assert row(pool, job['id'])['status'] == 'review'
     assert len(pool.first.jobs) == 1 and not pool.second.jobs
-    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000_000 - 10
+    assert pool.one.get('/accounts/me').json()['user']['credits'] == 1_000 - 10
 
 
 def test_configuration_roles_key_masking_compatibility_and_node_identity(pool):

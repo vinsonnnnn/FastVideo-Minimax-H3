@@ -102,14 +102,14 @@ def test_owned_reference_lazy_sync_and_foreign_reference_never_charged(env,monke
     body={'workflow_id':REFERENCE_WORKFLOW,'prompt':'旅人在树林中行走','seconds':5,'image':asset['name'],'idempotency_key':'offline-request'}
     assert one.post('/accounts/jobs',json=body).status_code==502
     assert two.post('/accounts/jobs',json=body).status_code==403
-    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+    assert one.get('/accounts/me').json()['user']['credits']==1_000
     class Upload:
         def __enter__(self):return io.BytesIO(b'{"name":"gpu-owned-ref.png"}')
         def __exit__(self,*args):pass
     monkeypatch.setattr('urllib.request.urlopen',lambda *args,**kwargs:Upload())
     response=one.post('/accounts/jobs',json=body)
     assert response.status_code==200 and response.json()['cost']==10
-    assert one.get('/accounts/me').json()['user']['credits']==999_990
+    assert one.get('/accounts/me').json()['user']['credits']==990
 
 
 def test_asset_jobs_auto_bind_each_scene_and_do_not_leak(env):
@@ -168,4 +168,4 @@ def test_native_client_session_can_submit_distinct_shots_idempotently(env):
         assert one.post('/gateway/api/workflow/generate',json=body).json()==response.json()
         jobs.append(response.json()['prompt_id'])
     assert len(set(jobs))==2
-    assert one.get('/accounts/me').json()['user']['credits']==999_980
+    assert one.get('/accounts/me').json()['user']['credits']==980

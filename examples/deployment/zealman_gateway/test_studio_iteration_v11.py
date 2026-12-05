@@ -82,7 +82,7 @@ def test_builtin_case_apply_is_free_idempotent_and_keeps_later_edits(env):
     assert not again['created'] and again['script']['text']=='已经修改，不可被重试覆盖'
     assert len(one.get('/library').json()['scripts'])==1 and len(two.get('/library').json()['scripts'])==0
     assert one.get('/accounts/jobs').json()['items']==[]
-    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+    assert one.get('/accounts/me').json()['user']['credits']==1_000
     assert one.post('/lab/cases/'+case['id']+'/apply',json={**body,'idea':'different'}).status_code==409
 
 
@@ -190,7 +190,7 @@ def test_lab_ai_composer_requires_model_and_persists_one_owned_run(env):
     user=one.get('/accounts/me').json()['user']
     project=studio.app.state.canvas.project(user['id'],latest['project_id'])
     assert project['visual_style']['id']=='ink'
-    assert one.get('/accounts/jobs').json()['items']==[] and user['credits']==1000000
+    assert one.get('/accounts/jobs').json()['items']==[] and user['credits']==1_000
     assert two.get('/production/runs').json()['items']==[]
     default=one.get('/library').json()['defaults']['text']['provider_id']
     one.delete('/providers/'+default)

@@ -10,9 +10,10 @@ from studio_release import read_manifest
 
 BASE = Path(__file__).resolve().parent
 API_FILES = (
-    'studio_api.py', 'studio_ratios.py', 'studio_text_queue.py', 'studio_accounts.py', 'studio_canvas.py', 'studio_story.py',
+    'studio_api.py', 'studio_ratios.py', 'studio_text_queue.py', 'studio_accounts.py', 'studio_wallet.py', 'studio_canvas.py', 'studio_story.py',
     'studio_director.py', 'studio_operations.py', 'studio_runs.py', 'studio_gpu_pool.py',
     'manage_gpu_nodes.py', 'studio_payments.py', 'configure_account_gateway.py',
+    'studio_partner_video.py', 'studio_partner_config.py', 'studio_partner_store.py', 'studio_partner_runner.py', 'manage_partner_video.py', 'partner-video.example.json', 'lichtv-partner-api.conf',
     'studio_library.py', 'studio_asset_pipeline.py', 'studio_node_canvas.py', 'studio_image_jobs.py', 'studio_release.py', 'product-version.json', 'release-notes.json',
     'lab-cases.json', 'story_skills',
 )

@@ -1,0 +1,83 @@
+{
+  "environment": "test",
+  "public_base_url": "http://127.0.0.1:16128",
+  "signing_secret": "REPLACE_WITH_64_HEX_CHARACTERS",
+  "read_qps": 30,
+  "write_qps": 10,
+  "poll_after_seconds": 5,
+  "queue_limit": 500,
+  "result_ttl_seconds": 86400,
+  "retention_days": 30,
+  "job_retention_days": 180,
+  "asset_metadata_grace_days": 7,
+  "idempotency_seconds": 86400,
+  "content_blocklist": [],
+  "workflows": {
+    "00": {
+      "name": "分镜预览",
+      "enabled": true,
+      "executor": "preview",
+      "text_workflow": "API-U03-minimax_h3_light2v-文生视频加速版API-V2",
+      "reference_workflow": "API-U00-闹闹版_s",
+      "reference": {"min": 0, "max": 1, "roles": ["character"]},
+      "durations": [4, 5, 6],
+      "aspect_ratios": ["16:9", "9:16", "1:1"],
+      "resolutions": {"720p": 0.9},
+      "defaults": {"duration": 5, "aspect_ratio": "16:9", "resolution": "720p"},
+      "timeout_seconds": 600,
+      "max_concurrency": 8,
+      "workflow_params_schema": {"type": "object", "properties": {}, "additionalProperties": false}
+    },
+    "22": {
+      "name": "短剧对白",
+      "enabled": true,
+      "executor": "dialogue",
+      "reference_workflow": "API-U22-9图3音",
+      "reference": {"min": 1, "max": 4, "roles": ["character", "character", "scene", "scene"]},
+      "durations": [5, 10],
+      "aspect_ratios": ["9:16", "16:9"],
+      "resolutions": {"720p": 0.9, "1080p": 2.0},
+      "defaults": {"duration": 5, "aspect_ratio": "9:16", "resolution": "720p"},
+      "timeout_seconds": 1500,
+      "max_concurrency": 4,
+      "workflow_params_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dialogue": {
+            "type": "array", "maxItems": 8,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["speaker", "line"],
+              "properties": {
+                "speaker": {"type": "string", "pattern": "^图[1-9]$"},
+                "line": {"type": "string", "minLength": 1, "maxLength": 120}
+              }
+            }
+          },
+          "multi_shot": {"type": "integer", "minimum": 1, "maximum": 4}
+        }
+      }
+    },
+    "24": {
+      "name": "综合成片",
+      "enabled": true,
+      "executor": "cinematic",
+      "reference_workflow": "API-U24-文武双修",
+      "reference": {"min": 1, "max": 2, "roles": ["character", "first_frame"]},
+      "durations": [5, 10],
+      "aspect_ratios": ["9:16", "16:9", "1:1"],
+      "resolutions": {"720p": 0.9, "1080p": 2.0},
+      "defaults": {"duration": 5, "aspect_ratio": "9:16", "resolution": "720p"},
+      "timeout_seconds": 1800,
+      "max_concurrency": 4,
+      "workflow_params_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "camera_motion": {"type": "string", "enum": ["auto", "push_in", "pull_out", "pan_left", "pan_right"]},
+          "action_intensity": {"type": "string", "enum": ["low", "medium", "high"]}
+        }
+      }
+    }
+  }
+}

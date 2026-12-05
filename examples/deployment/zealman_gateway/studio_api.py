@@ -1014,4 +1014,4 @@ if __name__ == '__main__':
     os.umask(0o077)
     from studio_accounts import install
     install(app, ROOT, PANEL, start_worker=not args.no_worker)
-    uvicorn.run(app, host='127.0.0.1', port=args.port)
+    uvicorn.run(app, host='127.0.0.1', port=args.port, access_log=not hasattr(app.state,'partner_video'))

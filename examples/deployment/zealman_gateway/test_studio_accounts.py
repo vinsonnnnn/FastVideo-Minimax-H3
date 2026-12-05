@@ -20,13 +20,13 @@ def accounts(tmp_path, monkeypatch):
     return module.Accounts(tmp_path)
 
 
-def test_first_100_concurrent_registrations_and_no_recycled_slots(accounts):
+def test_all_eligible_concurrent_registrations_receive_once(accounts):
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         users = list(pool.map(lambda n: accounts.register('member' + str(n), 'long-password-123'), range(105)))
     assert sorted(user['signup_seq'] for user in users) == list(range(1, 106))
-    assert sum(user['credits'] == 1_000_000 for user in users) == 100
-    assert sum(user['credits'] for user in users) == 100_000_000
-    assert len(accounts.rows("SELECT * FROM ledger WHERE kind='signup_bonus'")) == 100
+    assert sum(user['credits'] == 1_000 for user in users) == 105
+    assert sum(user['credits'] for user in users) == 105_000
+    assert len(accounts.rows("SELECT * FROM ledger WHERE kind='signup_bonus'")) == 105
     with pytest.raises(module.HTTPException):
         accounts.register('MEMBER0', 'long-password-123')
     admin = accounts.register('operator', 'long-password-123', admin=True)
@@ -133,7 +133,7 @@ def test_cancel_refunds_once_and_foreign_reference_rejected(clients):
     job=one.post('/accounts/jobs',json=body).json()
     for _ in range(2):
         assert one.post('/accounts/jobs/'+job['id']+'/cancel',json={}).status_code==200
-    assert one.get('/accounts/me').json()['user']['credits']==1_000_000
+    assert one.get('/accounts/me').json()['user']['credits']==1_000
     body|={'idempotency_key':'other-request','image':'someone-else.png'}
     assert one.post('/accounts/jobs',json=body).status_code==403
     assert one.get('/accounts/media/'+'1'*32).status_code==404
@@ -203,3 +203,78 @@ def test_optional_reference_slots_are_empty_strings(accounts):
     payload,_=runtime.prepare(module.Generation(**job_body()|{'workflow_id':'safe-h3'}),user)
     assert payload['input_values']['ref_image_0']==''
     assert payload['workflow_template']['1']['inputs']['ref_image_0']==''
+
+
+def test_wallet_expiry_preserves_payment_and_original_refund_source(accounts, monkeypatch):
+    from studio_wallet import DAY
+
+    clock=[1_800_000_000.]
+    monkeypatch.setattr(module.time,'time',lambda:clock[0])
+    user=accounts.register('trial-user','long-password-123',device='first-device',ip='192.0.2.1')
+    uid=user['id']
+    with accounts.transaction() as db:
+        accounts.change(db,uid,100,'topup','order:paid','实际充值')
+        accounts.wallet.adjust(db,uid,8,clock[0]+3*DAY,'演示测试用途','operator','127.0.0.1','first-grant')
+    job=accounts.create_job(user,job_body(),{},5)
+    lots=accounts.rows('SELECT source,remaining FROM credit_lots ORDER BY source')
+    assert lots==[{'source':'internal','remaining':0},{'source':'paid','remaining':100},
+                  {'source':'signup','remaining':998}]
+    clock[0]+=4*DAY
+    accounts.wallet.sweep()
+    accounts.wallet.sweep()
+    assert accounts.rows('SELECT hours,credits FROM credit_notifications')==[{'hours':24,'credits':998}]
+    clock[0]+=DAY-2*3600
+    accounts.wallet.sweep()
+    assert len(accounts.rows('SELECT * FROM credit_notifications'))==2
+    clock[0]+=2*3600
+    accounts.wallet.sweep()
+    accounts.finish(job['id'],False)
+    assert accounts.rows('SELECT credits FROM users WHERE id=?',(uid,))[0]['credits']==100
+    assert accounts.rows("SELECT delta FROM ledger WHERE kind='grant_expired'")==[{'delta':-998}]
+
+
+def test_trial_device_network_and_internal_opt_out(accounts):
+    def signup(name,device,ip):
+        return accounts.register(name,'long-password-123',device=device,ip=ip)['credits']
+
+    with accounts.transaction() as db:
+        db.execute("INSERT INTO credit_internal VALUES('13800138000')")
+    assert signup('13800138000','staff','198.51.100.1')==0
+    assert signup('first','same','198.51.100.1')==1000
+    assert signup('second','same','203.0.113.1')==0
+    assert signup('third','different','198.51.100.27')==1000
+    assert signup('fourth','new','198.51.100.210')==0
+
+
+def test_credit_batch_dry_run_roles_audit_and_idempotency(tmp_path,monkeypatch):
+    monkeypatch.setattr(module,'password_hash',lambda value:'test:'+value)
+    monkeypatch.setattr(module,'password_valid',lambda value,stored:stored=='test:'+value)
+    app=FastAPI()
+    accounts=module.install(app,tmp_path,'http://unit.test',start_worker=False)
+    customer=accounts.register('buyer','long-password-123')
+    operator=accounts.register('operator','long-password-123',admin=True)
+
+    def login(name):
+        client=TestClient(app)
+        payload=client.post('/accounts/login',json={'username':name,'password':'long-password-123'}).json()
+        client.headers['X-LichTV-CSRF']=payload['csrf']
+        return client
+
+    admin=login('operator')
+    buyer=login('buyer')
+    path='/accounts/admin/credits/batch'
+    body={'csv_text':'account,credits,expires_at,reason\nbuyer,100000,,商务测试补额'}
+    assert buyer.post(path,json=body).status_code==403
+    preview=admin.post(path,json=body).json()
+    assert preview['credits']==100000 and preview['count']==1
+    assert buyer.get('/accounts/me').json()['user']['credits']==1000
+    body.update(confirmation=preview['confirmation'],idempotency_key='batch-once')
+    assert admin.post(path,json=body).status_code==200
+    assert admin.post(path,json=body).status_code==200
+    assert buyer.get('/accounts/me').json()['user']['credits']==101000
+    audit=admin.get('/accounts/admin/credits/audit').json()['items']
+    assert len(audit)==1 and audit[0]['actor']==operator['id'] and audit[0]['alert']==1
+    assert buyer.get('/accounts/admin/credits/audit').status_code==403
+    assert admin.post('/accounts/admin/credits/staff/'+customer['id'],json={'role':'support'}).is_success
+    assert buyer.get('/accounts/admin/credits/ledger?export=true').is_success
+    assert buyer.post(path,json=body).status_code==403
