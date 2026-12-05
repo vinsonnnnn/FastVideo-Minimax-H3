@@ -180,7 +180,7 @@ def test_script_style_and_custom_skills_chain_to_storyboard_without_gpu(env):
     runner=studio.app.state.production_runs
     for _ in range(4):runner.tick(run.json()['id'])
     record=one.get('/production/runs').json()['items'][0]
-    assert record['status']=='done',record
+    assert record['status']=='done' and record['stop_after']=='storyboard',record
     saved=studio.app.state.canvas.project(one.get('/accounts/me').json()['user']['id'],project['id'])
     assert saved['asset_custom_skill_used'] and saved['director_custom_skill_used']
     assert saved['nodes'][0]['asset_keys']==['mother']

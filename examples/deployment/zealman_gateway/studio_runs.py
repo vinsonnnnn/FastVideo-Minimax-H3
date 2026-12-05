@@ -39,7 +39,7 @@ class Runs:
 
     def public(self,row):
         state=json.loads(row['state_json'])
-        return {key:row[key] for key in ('id','project_id','status','stage','created_at','updated_at')}|{'state':state}
+        return {key:row[key] for key in ('id','project_id','status','stage','created_at','updated_at')}|{'state':state,'stop_after':json.loads(row['request_json']).get('stop_after','export')}
 
     def create(self,user,body):
         from studio_story import ModelChoice, is_script_draft
