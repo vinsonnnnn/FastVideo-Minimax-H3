@@ -186,3 +186,66 @@ def test_script_style_and_custom_skills_chain_to_storyboard_without_gpu(env):
     assert saved['nodes'][0]['asset_keys']==['mother']
     assert '强化服装信息' in seen[0] and '使用平视镜头' in seen[1]
     assert one.get('/accounts/jobs').json()['items']==[]
+
+
+def test_storyboard_presets_crud_and_owner_scope(env):
+    one,two,_,_=env
+    path='/production/storyboard-presets'
+    data={'name':'  对话节奏 ','mode':'time','shot_count':6,'seconds':5,'total_seconds':24,'custom_skill':'保留停顿'}
+    first=one.post(path,json=data)
+    assert first.status_code==201,first.text
+    saved=first.json()
+    assert saved['name']=='对话节奏'
+    assert one.post(path,json=data).status_code==409
+    second=one.post(path,json=data|{'name':'动作节奏'})
+    assert second.status_code==201
+    assert len(one.get(path).json()['items'])==2
+    assert two.get(path).json()=={'items':[]}
+    resource=path+'/'+saved['id']
+    assert two.put(resource,json=data).status_code==404
+    assert two.delete(resource).status_code==404
+    assert one.put(resource,json=data|{'name':'近景对话','seconds':6}).json()['seconds']==6
+    assert one.delete(resource).is_success
+    assert one.get(path).json()['items']==[second.json()]
+
+
+def test_storyboard_uses_saved_script_duration_and_canonical_asset_data(env):
+    one,two,studio,patch=env
+    provider(one)
+    novel=one.post('/documents/paste',json={'kind':'novel','title':'归家','text':'母亲端着饭碗等待。'}).json()
+    mocked(studio,patch,'第一场 厨房\n母亲端着饭碗等待。')
+    response=one.post('/adapt',json={'novel_id':novel['id'],'episode_seconds':18,'style_id':'ink'})
+    assert response.is_success,response.text
+    script=response.json()
+    project=one.post('/canvas/import-script',json={'script_id':script['id']}).json()['project']
+    mocked(studio,patch,{'assets':[{'key':'mother','name':'母亲','kind':'character','description':'灰色短发，深蓝毛衣'}]})
+    analyzed=one.post('/production/assets',json={'project_id':project['id'],'script_id':script['id']})
+    assert analyzed.is_success,analyzed.text
+    project=analyzed.json()['project']
+    native=dict(project)
+    native.pop('asset_extraction')
+    native.pop('asset_skill')
+    assert one.put('/gateway/api/h3-canvas/canvas',json={'projects':[native]}).is_success
+    route='/production/projects/'+project['id']+'/storyboard-source'
+    source=one.get(route).json()
+    assert source['assets']['origin']=='current'
+    assert source['assets']['skill']=='script-asset-designer'
+    assert source['settings']['total_seconds']==18
+    assert two.get(route).status_code==404
+    rows=[{'type':'character','name':'母亲','desc':'白衣'},{'no':1,'duration':5,'prompt':full_prompt()},
+          {'no':2,'duration':5,'prompt':full_prompt()}]
+    calls=mocked(studio,patch,'\n'.join(json.dumps(row,ensure_ascii=False) for row in rows))
+    preset=one.post('/production/storyboard-presets',
+                    json={'name':'对白','custom_skill':'重视倾听反馈','total_seconds':18}).json()
+    response=one.post('/production/storyboard',json={'project_id':project['id'],'skill_id':'h3-storyboard-director',
+                                                    'preset_id':preset['id']})
+    assert response.is_success,response.text
+    data=response.json()['project']
+    assert sum(node['api']['duration'] for node in data['nodes'])==18
+    assert data['director_jsonl'][0]['desc']=='灰色短发，深蓝毛衣'
+    assert data['storyboard_source']['preset']=={'id':preset['id'],'name':'对白'}
+    messages=calls[-1][1]['messages']
+    material=json.loads(messages[1]['content'])
+    assert material['script']==script['text'] and material['script_plan']['target_seconds']==18
+    assert material['assets'][0]['description']=='灰色短发，深蓝毛衣'
+    assert '重视倾听反馈' in messages[0]['content']

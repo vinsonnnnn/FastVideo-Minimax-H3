@@ -84,14 +84,32 @@ class AssetImageJobs(BaseModel):
     view: Literal['turnaround', 'front', 'side', 'back', 'closeup'] | None = None
 
 
-class StoryboardPlan(ModelChoice):
-    custom_skill: str = Field(default="",max_length=3000)
-    skill_id:str|None=None
-    project_id:str
+class StoryboardSettings(BaseModel):
+    custom_skill: str = Field(default='',max_length=3000)
     mode: Literal['semantic','sentence','time','count'] = 'semantic'
     total_seconds: int | None = Field(default=None,ge=1,le=300)
     shot_count:int=Field(default=12,ge=1,le=20)
     seconds:int=Field(default=5,ge=1,le=15)
+
+
+class StoryboardPlan(StoryboardSettings,ModelChoice):
+    preset_id: str | None = Field(default=None,max_length=32)
+    skill_id:str|None=None
+    project_id:str
+
+
+class StoryboardPreset(StoryboardSettings):
+    name: str = Field(min_length=1, max_length=64)
+
+    def values(self):
+        name=self.name.strip()
+        instructions=self.custom_skill.strip()
+        if not name or not instructions:
+            raise HTTPException(422,'请填写方案名称和自定义分镜 Skill')
+        if self.total_seconds and self.total_seconds > self.shot_count*(self.seconds if self.mode=='time' else 15):
+            raise HTTPException(422,'全段总时长超过当前镜头数量和时长上限')
+        return self.model_dump(include={'mode','shot_count','seconds','total_seconds'}) | {
+            'name':name,'custom_skill':instructions}
 
 
 class ShotSpec(BaseModel):
@@ -270,11 +288,13 @@ class Story:
             link_script_drafts(project, self.canvas, user_id)
         return self.mutate(user_id,project_id,edit)
 
-    def save_shots(self,user_id,project_id,shots,new_plan=False):
+    def save_shots(self,user_id,project_id,shots,new_plan=False,*,before_save=None):
         from studio_accounts import VIDEO_RATIOS, video_qualities
         plans = {p['id']:p for p in self.runtime.catalog if p.get('duration_key')}
         if new_plan and any(not shot.prompt.strip() for shot in shots):raise HTTPException(502,'模型返回空镜头描述，原分镜已保留')
         def edit(project):
+            if before_save:
+                before_save(project)
             if new_plan:
                 history=project.setdefault('storyboard_versions',[])
                 history.append({'created_at':time.time(),'nodes':project['nodes']})
@@ -354,6 +374,59 @@ class Story:
 
 def install(app,accounts,runtime,user):
     story=Story(app,runtime.canvas);app.state.story=story
+
+    with accounts.connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS storyboard_presets (
+            id TEXT PRIMARY KEY,user_id TEXT NOT NULL,name_key TEXT NOT NULL,payload TEXT NOT NULL,
+            updated_at REAL NOT NULL,UNIQUE(user_id,name_key))""")
+
+    def preset_record(row):
+        return json.loads(row['payload']) | {'id':row['id']}
+
+    @app.get('/production/storyboard-presets')
+    def storyboard_presets(request:Request):
+        owner=user(request)['id']
+        return {'items':[preset_record(row) for row in accounts.rows(
+            'SELECT id,payload FROM storyboard_presets WHERE user_id=? ORDER BY updated_at DESC,id',(owner,))]}
+
+    def store_preset(owner, identifier, body):
+        values=body.values()
+        name_key=values['name'].casefold()
+        encoded=json.dumps(values,ensure_ascii=False)
+        with accounts.transaction() as db:
+            row=db.execute('SELECT id FROM storyboard_presets WHERE user_id=? AND name_key=?',(owner,name_key)).fetchone()
+            if row and row['id']!=identifier:
+                raise HTTPException(409,'已有同名分镜方案')
+            if identifier:
+                if not db.execute('UPDATE storyboard_presets SET name_key=?,payload=?,updated_at=? WHERE id=? AND user_id=?',
+                                  (name_key,encoded,time.time(),identifier,owner)).rowcount:
+                    raise HTTPException(404,'分镜方案不存在')
+            else:
+                if db.execute('SELECT count(*) FROM storyboard_presets WHERE user_id=?',(owner,)).fetchone()[0]>=50:
+                    raise HTTPException(422,'已保存 50 个分镜方案，请先整理')
+                identifier=secrets.token_hex(16)
+                db.execute('INSERT INTO storyboard_presets VALUES(?,?,?,?,?)',(identifier,owner,name_key,encoded,time.time()))
+        return values | {'id':identifier}
+
+    @app.post('/production/storyboard-presets',status_code=201)
+    def add_storyboard_preset(body:StoryboardPreset,request:Request):
+        return store_preset(user(request)['id'],None,body)
+
+    @app.put('/production/storyboard-presets/{preset_id}')
+    def edit_storyboard_preset(preset_id:str,body:StoryboardPreset,request:Request):
+        return store_preset(user(request)['id'],preset_id,body)
+
+    @app.delete('/production/storyboard-presets/{preset_id}')
+    def delete_storyboard_preset(preset_id:str,request:Request):
+        owner=user(request)['id']
+        with accounts.transaction() as db:
+            if not db.execute('DELETE FROM storyboard_presets WHERE id=? AND user_id=?',(preset_id,owner)).rowcount:
+                raise HTTPException(404,'分镜方案不存在')
+        return {'ok':True}
+
+    @app.get('/production/projects/{project_id}/storyboard-source')
+    def storyboard_source(project_id:str,request:Request):
+        return app.state.director.describe_source(user(request)['id'],project_id)
 
     @app.get('/story/skills')
     def skills(request:Request):

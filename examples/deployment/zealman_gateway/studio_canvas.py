@@ -167,7 +167,8 @@ class Canvas:
                     if 'production_assets' in current:
                         from studio_story import sync_references
                         project['production_assets']=current['production_assets']
-                        for key in ('storyboard_ready','storyboard_versions','visual_style','director_skill','director_jsonl','storyboard_settings'):
+                        for key in ('storyboard_ready','storyboard_versions','visual_style','director_skill','director_jsonl','storyboard_settings',
+                                    'asset_skill','asset_custom_skill_used','asset_extraction','director_custom_skill_used','storyboard_source'):
                             if key in current:project[key]=current[key]
                         for node in project['nodes']:
                             if 'asset_keys' in node and not node.get('reference_lock'):

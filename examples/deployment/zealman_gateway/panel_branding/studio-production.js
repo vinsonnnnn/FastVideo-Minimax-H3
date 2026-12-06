@@ -252,18 +252,94 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
   }
   if(name==='plan-shots'){
    if(!modelReady('storyboard'))return;if(!state.assets.length)throw Error('请先建立资产清单');if(state.dirty)await saveShots();
-   const settings=project().storyboard_settings||{};
-   modal('AI拆分分镜',`<p class="ws-helper">采用 H3 全参考六段式。重新生成会替换当前分镜，保留最近 3 版。</p>
-    <label class="ws-label">拆分方式<select name="mode">${Object.entries({semantic:'按语义段（推荐）',sentence:'按句',time:'按单镜时长上限',count:'按目标镜头数'}).map(([key,label])=>`<option value="${key}" ${settings.mode===key?'selected':''}>${label}</option>`).join('')}</select></label>
-    <label class="ws-label">镜头数上限／目标<input name="count" type="number" min="1" max="20" value="${settings.shot_count||12}" required></label>
-    <label class="ws-label">平均镜头时长／单镜上限（秒）<input name="seconds" type="number" min="1" max="15" value="${settings.seconds||5}" required></label>
-    <label class="ws-label">自定义分镜 Skill（可选）<textarea name="custom_skill" maxlength="3000" rows="2"></textarea></label><label class="ws-label">全段总时长（秒，可留空）<input name="total" type="number" min="1" max="300" value="${settings.total_seconds||''}"></label>
-    <footer><button type="submit" class="ws-button ws-primary">生成分镜正文</button></footer>`,async form=>{
-     await request('/studio-api/production/storyboard',send({project_id:state.projectId,shot_count:Number(form.elements.count.value),
-      seconds:Number(form.elements.seconds.value),mode:form.elements.mode.value,total_seconds:Number(form.elements.total.value)||null,skill_id:'h3-storyboard-director',custom_skill:form.elements.custom_skill.value}));
-     await load();toast('六段式分镜已生成，项目节奏设置已保存');
-   });
+   await storyboardDialog(state.projectId);
+
   }
+ }
+ const storyboardModes={semantic:'按语义段（推荐）',sentence:'按句',time:'按单镜时长上限',count:'按目标镜头数'};
+ async function storyboardDialog(projectId){
+  const presetsPath='/studio-api/production/storyboard-presets';
+  const [source,catalog]=await Promise.all([
+   request('/studio-api/production/projects/'+encodeURIComponent(projectId)+'/storyboard-source'),request(presetsPath)
+  ]);
+  let presets=catalog.items;
+  const settings=source.settings;
+  const modes=Object.entries(storyboardModes).map(([key,label])=>`<option value="${key}">${label}</option>`).join('');
+  const sourceNote={current:'资产已按当前剧本提取',script_changed:'剧本在资产提取后有修改，生成前可回资产图更新设定',derived_from_storyboard:'资产清单源于既有分镜',unrecorded:'沿用现有项目资产清单'}[source.assets.origin];
+  const labels={script:'家庭短剧 · 表情渐变与台词语气',assets:'剧本视觉资产设计',director:'H3 全参考导演'};
+  const dialog=modal('AI拆分分镜',`<div class="pd-storyboard-source"><strong>${esc(source.script.title)}</strong>
+    <p class="ws-helper">${source.script.skill?labels.script:'已保存剧本'} → ${source.assets.skill?labels.assets:'当前资产清单'} → ${labels.director}</p>
+    <p class="ws-helper">${esc(source.style.name)} · ${source.assets.count} 项资产，${source.assets.illustrated} 项有参考图 · ${esc(sourceNote)}</p>
+    ${source.last_plan?.preset?.name?`<p class="ws-helper">上次使用方案：${esc(source.last_plan.preset.name)}</p>`:''}
+    ${source.script.target_seconds?`<p class="ws-helper">编剧阶段预计 ${source.script.target_seconds} 秒${source.script.target_seconds>300?'，请拆批设置时间':''}。</p>`:''}
+    </div><p class="ws-helper">继续使用本项目的剧本、人物、场景和道具设定。重新生成保留最近 3 版。</p>
+    <label class="ws-label">拆分方式 / 已存方案<select name="mode"><optgroup label="内置拆分方式">${modes}</optgroup><optgroup label="我的分镜 Skill 方案"></optgroup></select></label>
+    <label class="ws-label" data-preset-base hidden>方案的拆分方式<select name="base_mode">${modes}</select></label>
+    <label class="ws-label">镜头数上限／目标<input name="count" type="number" min="1" max="20" value="${settings.shot_count}" required></label>
+    <label class="ws-label">平均镜头时长／单镜上限（秒）<input name="seconds" type="number" min="1" max="15" value="${settings.seconds}" required></label>
+    <label class="ws-label">全段总时长（秒，可留空）<input name="total" type="number" min="1" max="300" value="${settings.total_seconds??''}"></label>
+    <label class="ws-label">自定义分镜 Skill（可选）<textarea name="custom_skill" maxlength="3000" rows="3"></textarea></label>
+    <label class="ws-label">方案名称<input name="preset_name" maxlength="64" placeholder="仅保存方案时填写"></label>
+    <div class="pd-actions"><button class="ws-button" type="button" data-preset-action="create">另存为方案</button>
+      <button class="ws-button" type="button" data-preset-action="update" disabled>更新 / 改名</button>
+      <button class="ws-button" type="button" data-preset-action="delete" disabled>删除方案</button></div>
+    <footer><button type="submit" class="ws-button ws-primary">生成分镜正文</button></footer>`,async ()=>{
+      if(state.projectId!==projectId)throw Error('当前项目已切换，请重新打开分镜设置');
+      await request('/studio-api/production/storyboard',send({project_id:projectId,skill_id:'h3-storyboard-director',
+       ...readPlan(),preset_id:active()?.id||null}));
+      await load();toast('六段式分镜已生成，项目节奏和来源已登记');
+    });
+  const form=dialog.querySelector('form'),fields=form.elements;
+  const actions=[...form.querySelectorAll('[data-preset-action]')];
+  const active=()=>presets.find(item=>'preset:'+item.id===fields.mode.value);
+  const readPlan=()=>({mode:active()?fields.base_mode.value:fields.mode.value,
+    shot_count:Number(fields.count.value),seconds:Number(fields.seconds.value),
+    total_seconds:Number(fields.total.value)||null,custom_skill:fields.custom_skill.value});
+  const fillOptions=value=>{
+   const group=fields.mode.querySelector('optgroup:last-child');
+   group.replaceChildren(...presets.map(item=>new Option(item.name,'preset:'+item.id)));
+   group.hidden=!presets.length;
+   fields.mode.value=value;
+  };
+  const showButtons=()=>{
+   const saved=Boolean(active());
+   form.querySelector('[data-preset-base]').hidden=!saved;
+   actions.forEach(button=>button.disabled=button.dataset.presetAction!=='create'&&!saved);
+  };
+  fillOptions(settings.mode);showButtons();
+  fields.mode.addEventListener('change',()=>{
+   const item=active();
+   if(item){
+    fields.base_mode.value=item.mode;
+    fields.count.value=item.shot_count;
+    fields.seconds.value=item.seconds;
+    fields.total.value=item.total_seconds??'';
+    fields.preset_name.value=item.name;
+    fields.custom_skill.value=item.custom_skill;
+   } else fields.preset_name.value='';
+   showButtons();
+  });
+  actions.forEach(button=>button.addEventListener('click',async ()=>{
+   const action=button.dataset.presetAction,item=active(),mode=readPlan().mode;
+   if(action==='delete'&&(!item||!confirm('删除分镜方案「'+item.name+'」？')))return;
+   if(action!=='delete'&&!form.reportValidity())return;
+   actions.forEach(control=>control.disabled=true);
+   try {
+    if(action==='delete'){
+     await request(presetsPath+'/'+item.id,{method:'DELETE'});
+     presets=presets.filter(saved=>saved.id!==item.id);
+     fillOptions(mode);fields.preset_name.value='';toast('已删除分镜方案');
+    }else{
+     const body={...readPlan(),name:fields.preset_name.value,custom_skill:fields.custom_skill.value};
+     if(!body.name.trim()||!body.custom_skill.trim())throw Error('请填写方案名称和自定义分镜 Skill');
+     const saved=await request(presetsPath+(action==='update'?'/'+item.id:''),send(body,action==='update'?'PUT':'POST'));
+     presets=[saved,...presets.filter(current=>current.id!==saved.id)];
+     fillOptions('preset:'+saved.id);fields.base_mode.value=saved.mode;fields.preset_name.value=saved.name;
+     toast('已保存分镜方案');
+    }
+   }catch(error){toast(error.message);}
+   finally{showButtons();}
+  }));
  }
  function shotParts(prompt){
   const headings=[...prompt.matchAll(/^(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music):/gm)];

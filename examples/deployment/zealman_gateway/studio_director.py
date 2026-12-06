@@ -134,7 +134,11 @@ def parse_jsonl(text,project,limit):
             if name not in mapping or name in defined or not isinstance(row.get('desc'),str):raise HTTPException(502,'资产名必须唯一并匹配已有资产清单')
             expected={'character':'character','location':'scene','prop':'prop'}[mapping[name]['kind']]
             if row['type']!=expected:raise HTTPException(502,'导演资产类型与清单不一致')
-            defined.add(name);rows.append(row);continue
+            spec=mapping[name]
+            canonical={'type':expected,'name':name,'desc':spec['description']}
+            if spec.get('aliases'):
+                canonical['aliases']=spec['aliases']
+            defined.add(name);rows.append(canonical);continue
         seen_cards=True
         reason = row.pop('duration_reason', '')
         if not isinstance(reason, str):
@@ -168,7 +172,7 @@ def parse_jsonl(text,project,limit):
             if name not in defined:
                 spec=mapping[name]
                 rows.append({'type':'scene' if spec['kind']=='location' else spec['kind'],
-                             'name':name,'desc':spec['description']})
+                             'name':name,'desc':spec['description'],'aliases':spec.get('aliases',[])})
                 defined.add(name)
         cards.append({**row,'prompt':prompt})
         shots.append({'title':'镜头'+str(row['no']),'prompt':prompt,'seconds':row['duration'],
@@ -209,6 +213,37 @@ def continuity_prompt(prompt):
 class Director:
     def __init__(self,app,runtime):self.app,self.runtime,self.canvas,self.accounts=app,runtime,runtime.canvas,runtime.accounts
 
+    def describe_source(self,owner,project_id,project=None,script=None):
+        from studio_story import SKILL_ID, StoryboardPlan
+        from studio_asset_pipeline import SKILL_ID as ASSET_SKILL
+        project=project if project is not None else self.canvas.project(owner,project_id)
+        script=script if script is not None else self.canvas.script(owner,project.get('script_id'))
+        prior=project.get('storyboard_settings') or {}
+        defaults=StoryboardPlan(project_id=project_id).model_dump(include={'mode','seconds','shot_count','total_seconds'})
+        settings=defaults | {key:prior[key] for key in defaults if key in prior}
+        episodes=script.get('episodes')
+        episode_seconds=script.get('episode_seconds')
+        target=episodes*episode_seconds if type(episodes) is int and type(episode_seconds) is int else None
+        if 'total_seconds' not in prior and type(target) is int and 1<=target<=300:
+            settings['total_seconds']=target
+            settings['shot_count']=max(settings['shot_count'],(target+14)//15)
+        assets=project.get('production_assets',[])
+        extraction=project.get('asset_extraction') or {}
+        digest=hashlib.sha256(script['text'].encode()).hexdigest()
+        origin='unrecorded'
+        if extraction.get('script_sha256') and extraction.get('source')=='script':
+            origin='current' if extraction['script_sha256']==digest else 'script_changed'
+        elif extraction.get('source')=='storyboard':
+            origin='derived_from_storyboard'
+        return {'script':{'id':script['id'],'title':script['title'],'novel_id':script.get('novel_id'),
+                          'skill':SKILL_ID if script.get('skill_id')==SKILL_ID else None,
+                          'sha256':digest,'source_range':script.get('source_range'),'episodes':episodes,
+                          'episode_seconds':episode_seconds,'target_seconds':target},
+                'assets':{'count':len(assets),'illustrated':sum(bool(a.get('image_ids')) for a in assets),
+                          'skill':project.get('asset_skill') or None,'configured_skill':ASSET_SKILL,'origin':origin},
+                'director_skill':DIRECTOR_ID,'style':style_for(project),'settings':settings,
+                'last_plan':project.get('storyboard_source')}
+
     def plan(self,account,body):
         from studio_story import ShotSpec,completion_text
         project=self.canvas.project(account['id'],body.project_id)
@@ -216,7 +251,31 @@ class Director:
         if len(script['text'])>30000:raise HTTPException(400,'每批导演分镜限3万字，请按集拆分')
         if not project.get('production_assets'):raise HTTPException(422,'请先建立资产清单')
         provider,model=self.app.state.story.model(body, stage='storyboard')
-        material={'script':script['text'],'assets':[{'alias':name,**item} for name,item in aliases(project).items()], 'max_cards':body.shot_count,'target_seconds_per_card':body.seconds}
+        source=self.describe_source(account['id'],project['id'],project,script)
+        preset=None
+        preset_settings={}
+        if body.preset_id:
+            rows=self.accounts.rows('SELECT payload FROM storyboard_presets WHERE id=? AND user_id=?',
+                                    (body.preset_id,account['id']))
+            if not rows:
+                raise HTTPException(404,'分镜方案不存在，请重新选择')
+            preset_settings=json.loads(rows[0]['payload'])
+            preset={'id':body.preset_id,'name':preset_settings['name']}
+        settings={key:getattr(body,key) if key in body.model_fields_set else preset_settings.get(key,value)
+                  for key,value in source['settings'].items()}
+        if not preset and 'total_seconds' not in body.model_fields_set and 'total_seconds' not in (project.get('storyboard_settings') or {}):
+            bound=settings['seconds'] if settings['mode']=='time' else 15
+            if settings['total_seconds'] and settings['total_seconds']>settings['shot_count']*bound:
+                settings['total_seconds']=None
+        body=body.model_copy(update=settings | {'custom_skill':body.custom_skill if 'custom_skill' in body.model_fields_set
+                                               else preset_settings.get('custom_skill','')})
+        fields=('key','kind','name','description','aliases','prompt')
+        material={'script':script['text'],'script_plan':{key:source['script'][key] for key in
+                    ('source_range','episodes','episode_seconds','target_seconds')},
+                  'assets':[{'alias':name,**{key:item[key] for key in fields if key in item},
+                             'has_reference_image':bool(item.get('image_ids'))} for name,item in aliases(project).items()],
+                  'visual_style':source['style']['prompt'],'storyboard_settings':settings,
+                  'max_cards':body.shot_count,'target_seconds_per_card':body.seconds}
         instructions = {
             'semantic':'按语义、场景切换、关键动作和说话轮次拆镜。合并同场景的连续叙述，不按句强制切镜。',
             'sentence':'按句切镜，当连续句构成同一动作或超过镜头上限时合并并保留原意。',
@@ -231,7 +290,7 @@ class Director:
                 raise HTTPException(422,'总时长与镜头数或单镜上限不匹配')
         if body.custom_skill.strip():timing+='\n自定义 Skill 补充要求（沿用 H3 六段与 JSONL 规范）：'+body.custom_skill.strip()
         response=self.app.state.story.services['remote_json'](provider,'/chat/completions',{'model':model,'messages':[
-            {'role':'system','content':director_prompt(style_for(project))+'\n节奏要求：'+timing}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
+            {'role':'system','content':director_prompt(style_for(project))+'\n剧本与资产清单为当前项目的事实来源。使用已登记的人物、场景和道具及其设定，保留身份、服装、空间结构、事件顺序与对白。不重写资产设定，不假称看过参考图。当前分镜参数优先于剧本预估。\n节奏要求：'+timing}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
         rows,shots=parse_jsonl(completion_text(response),project,body.shot_count)
         max_seconds=body.seconds if body.mode=='time' else 15
         if body.mode=='time' or body.total_seconds:
@@ -251,9 +310,18 @@ class Director:
             if body.mode=='time':pacing+=f'（单镜上限 {max_seconds} 秒）'
             if body.total_seconds:pacing+=f'，已对齐全段 {body.total_seconds} 秒'
             shot['duration_reason']=pacing
-        result=self.app.state.story.save_shots(account['id'],project['id'],[ShotSpec(**shot) for shot in shots],new_plan=True)
-        def stamp(p):p.update(director_skill=DIRECTOR_ID,director_custom_skill_used=bool(body.custom_skill.strip()),director_jsonl=rows,storyboard_settings=body.model_dump(include={'shot_count','seconds','mode','total_seconds'}))
-        result=self.app.state.story.mutate(account['id'],project['id'],stamp)
+        def stamp(current):
+            current_script=self.canvas.script(account['id'],current.get('script_id'))
+            if (current_script['id']!=script['id'] or current_script['text']!=script['text']
+                    or current.get('production_assets')!=project.get('production_assets')
+                    or style_for(current)!=style_for(project) or current.get('nodes')!=project.get('nodes')):
+                raise HTTPException(409,'推理期间剧本、资产、风格或分镜已有更新，请重新生成')
+            current.update(director_skill=DIRECTOR_ID,director_custom_skill_used=bool(body.custom_skill.strip()),
+                           director_jsonl=rows,storyboard_settings=settings,
+                           storyboard_source={key:source[key] for key in ('script','assets','style','director_skill')} |
+                           {'preset':preset,'custom_skill_used':bool(body.custom_skill.strip())})
+        result=self.app.state.story.save_shots(account['id'],project['id'],[ShotSpec(**shot) for shot in shots],
+                                               new_plan=True,before_save=stamp)
         return {'project':result}
 
     def update_continuity(self, user_id, project, index, body):
@@ -481,7 +549,7 @@ class Director:
                 subject=next(i for i,a in enumerate(project['production_assets'],1) if a['key']==key)
                 image_id=node.get('production_refs',{}).get(key)
                 slot=next((i for i,ref in enumerate(refs,1) if ref and ref.get('id')==image_id),None)
-                definitions.append('<Subject '+str(subject)+'> is '+spec['name']+(' whose identity and appearance are taken from <Picture '+str(slot)+'>.' if slot else ', described in the supplied story settings.'))
+                definitions.append('<Subject '+str(subject)+'> is '+spec['name']+(' whose identity and appearance are taken from <Picture '+str(slot)+'>.' if slot else ', using the approved asset description.')+' '+spec['description'])
             if definitions:sections['subject_definitions']='\n'.join(definitions);prompt=join_sections(sections)
         updated=body.model_copy(update={'prompt':prompt});link=node.get('continuity',{}) if node and plan.get('duration_key') else {}
         if not link.get('enabled'):return updated,None

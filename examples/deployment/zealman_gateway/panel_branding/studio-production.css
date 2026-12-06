@@ -27,3 +27,7 @@
 .pd-empty-reference>button:hover{background:#23382b}
 @media(max-width:1000px){.pd-shot .pd-shot-media{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}}
 @media(max-width:640px){.pd-shot-settings{grid-template-columns:repeat(2,minmax(0,1fr))}.pd-shot-settings label:first-child{grid-column:1/-1}}
+
+.pd-storyboard-source{padding:12px 14px;border:1px solid var(--lc-line);border-radius:10px;background:var(--lc-panel)}
+.pd-storyboard-source p{margin:5px 0 0}
+.pd-workspace [data-preset-base][hidden],.st-dialog [data-preset-base][hidden]{display:none}
