@@ -1,0 +1,1405 @@
+{
+  "report_version": "v1.2",
+  "method": "Method 1 (Zero-Quality-Loss ComfyUI Workflow Patch)",
+  "collected_at": "2026-12-12T22:10:00+08:00",
+  "default_vram_cleanup_mode": "preserve_cache",
+  "security_and_stability_check": {
+    "comfy_uptime_hours": 31.13,
+    "comfy_status": {
+      "running": true,
+      "starting": false,
+      "port": 6006,
+      "listen": "127.0.0.1",
+      "url": "http://127.0.0.1:6006",
+      "reason": "ready"
+    },
+    "malware_process_count": 0,
+    "gpu_compute_apps": "477559, /root/miniconda3/bin/python, 3802 MiB"
+  },
+  "patch_summary": {
+    "API-U00-闹闹版_s": {
+      "removed": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ"
+      ],
+      "modified": [
+        "313:VRAMCleanup.offload_cache=False"
+      ]
+    },
+    "API-U24-文武双修": {
+      "removed": [
+        "265:ModelPreviewOverrideKJ"
+      ],
+      "modified": [
+        "266:VRAMCleanup.offload_cache=False"
+      ]
+    },
+    "API-U06V9-9图3音": {
+      "removed": [
+        "677:ModelPreviewOverrideKJ",
+        "3886:MiniMaxChunkFeedForward"
+      ],
+      "modified": [
+        "3952:VRAMCleanup.offload_cache=False"
+      ]
+    },
+    "API-U03-minimax_h3_light2v-文生视频加速版API-V2": {
+      "removed": [
+        "122:RAMCleanup"
+      ],
+      "modified": [
+        "147:VRAMCleanup.offload_cache=False"
+      ]
+    },
+    "API-U22-9图3音": {
+      "removed": [
+        "329:ModelPreviewOverrideKJ",
+        "401:MiniMaxChunkFeedForward"
+      ],
+      "modified": [
+        "418:VRAMCleanup.offload_cache=False"
+      ]
+    },
+    "API-U30": {
+      "removed": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ"
+      ],
+      "modified": [
+        "313:VRAMCleanup.offload_cache=False"
+      ]
+    }
+  },
+  "controlled_runs_safe_preserve_cache": [
+    {
+      "run_tag": "01_u00_cold",
+      "workflow_id": "API-U00-闹闹版_s",
+      "mode": "cold_free",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": true,
+      "patch_removed_nodes": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ"
+      ],
+      "patch_modified_nodes": [
+        "313:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 846.144,
+      "prep_free_s": 1.502,
+      "started_at": "2026-12-12T21:19:24.878453",
+      "submit_http_status": 200,
+      "prompt_id": "90dc642f-2691-4b0b-b544-259c5eda7fa7",
+      "status": "success",
+      "execution_seconds": 177.664,
+      "wall_seconds": 182.188,
+      "gpu": {
+        "sample_count": 304,
+        "duration_sampled_s": 181.74,
+        "sm_mean_pct": 54.18,
+        "sm_p50_pct": 97.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 29.93,
+        "mem_bw_mean_pct": 12.44,
+        "mem_bw_max_pct": 43.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31838.0,
+        "vram_mean_mib": 23321.2,
+        "vram_min_free_mib": 274.0,
+        "power_mean_w": 348.73,
+        "power_max_w": 582.11,
+        "energy_wh": 17.6057,
+        "temp_mean_c": 58.4,
+        "temp_max_c": 76.0,
+        "pclk_mean_mhz": 2395.7,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "3802"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 97623.0,
+        "staged_count": 18,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 5,
+        "log_prompt_executed_s": 177.66,
+        "pre_te_s": 11.33,
+        "te_to_dit_s": 32.09,
+        "dit_to_vae_s": 123.67,
+        "vae_to_end_s": 12.94
+      },
+      "panel_status": "done",
+      "panel_exec_s": 185.142,
+      "panel_error": null,
+      "panel_tail_s": 7.478,
+      "quality_vs_v11": {
+        "ref_file": "01_u00_cold_00001-audio.mp4",
+        "ssim_all": 0.92195,
+        "psnr_avg_db": 28.826
+      },
+      "video": {
+        "file": "01_u00_cold_00001-audio.mp4",
+        "size_bytes": 1909182,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "141"
+      },
+      "rtf_exec": 34.39,
+      "rtf_wall": 35.26,
+      "fps_gen": 0.698,
+      "vid_s_per_gpuh": 104.69,
+      "exec_cost_cny": 0.14805,
+      "wall_cost_cny": 0.15182,
+      "cny_per_vid_min_exec": 1.7193,
+      "cny_per_vid_min_wall": 1.7631,
+      "wh_per_vid_min": 204.45,
+      "finished_at": "2026-12-12T21:22:34.737830"
+    },
+    {
+      "run_tag": "02_u00_warm1",
+      "workflow_id": "API-U00-闹闹版_s",
+      "mode": "warm_same",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ"
+      ],
+      "patch_modified_nodes": [
+        "313:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 59.411,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T21:23:34.154770",
+      "submit_http_status": 200,
+      "prompt_id": "929dd861-f630-4f8e-88d9-1d9ad3fd378b",
+      "status": "success",
+      "execution_seconds": 175.882,
+      "wall_seconds": 176.931,
+      "gpu": {
+        "sample_count": 294,
+        "duration_sampled_s": 176.82,
+        "sm_mean_pct": 56.36,
+        "sm_p50_pct": 96.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 29.25,
+        "mem_bw_mean_pct": 12.97,
+        "mem_bw_max_pct": 45.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31998.0,
+        "vram_mean_mib": 23892.0,
+        "vram_min_free_mib": 114.0,
+        "power_mean_w": 357.56,
+        "power_max_w": 581.73,
+        "energy_wh": 17.5625,
+        "temp_mean_c": 58.7,
+        "temp_max_c": 76.0,
+        "pclk_mean_mhz": 2395.4,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "3834"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 97623.0,
+        "staged_count": 18,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 5,
+        "log_prompt_executed_s": 175.88,
+        "pre_te_s": 7.95,
+        "te_to_dit_s": 32.87,
+        "dit_to_vae_s": 121.75,
+        "vae_to_end_s": 13.32
+      },
+      "panel_status": "done",
+      "panel_exec_s": 179.105,
+      "panel_error": null,
+      "panel_tail_s": 3.223,
+      "quality_vs_v11": {
+        "ref_file": "02_u00_warm1_00001-audio.mp4",
+        "ssim_all": 0.97194,
+        "psnr_avg_db": 37.086
+      },
+      "video": {
+        "file": "02_u00_warm1_00001-audio.mp4",
+        "size_bytes": 2003541,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "141"
+      },
+      "rtf_exec": 34.04,
+      "rtf_wall": 34.24,
+      "fps_gen": 0.705,
+      "vid_s_per_gpuh": 105.75,
+      "exec_cost_cny": 0.14657,
+      "wall_cost_cny": 0.14744,
+      "cny_per_vid_min_exec": 1.7021,
+      "cny_per_vid_min_wall": 1.7122,
+      "wh_per_vid_min": 203.95,
+      "finished_at": "2026-12-12T21:26:34.558284"
+    },
+    {
+      "run_tag": "03_u24_switch",
+      "workflow_id": "API-U24-文武双修",
+      "mode": "switch_diff",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "265:ModelPreviewOverrideKJ"
+      ],
+      "patch_modified_nodes": [
+        "266:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 422.19,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T21:33:36.762168",
+      "submit_http_status": 200,
+      "prompt_id": "27f67b1f-704d-471d-8066-ab890b542ff6",
+      "status": "success",
+      "execution_seconds": 280.911,
+      "wall_seconds": 281.947,
+      "gpu": {
+        "sample_count": 466,
+        "duration_sampled_s": 281.58,
+        "sm_mean_pct": 69.53,
+        "sm_p50_pct": 100.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 21.89,
+        "mem_bw_mean_pct": 9.52,
+        "mem_bw_max_pct": 37.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31856.0,
+        "vram_mean_mib": 27705.4,
+        "vram_min_free_mib": 256.0,
+        "power_mean_w": 428.23,
+        "power_max_w": 585.49,
+        "energy_wh": 33.4952,
+        "temp_mean_c": 66.5,
+        "temp_max_c": 77.0,
+        "pclk_mean_mhz": 2478.5,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "1434"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 80923.0,
+        "staged_count": 10,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 1,
+        "log_prompt_executed_s": 280.91,
+        "pre_te_s": 12.04,
+        "te_to_dit_s": 28.45,
+        "dit_to_vae_s": 179.47,
+        "vae_to_end_s": 60.96
+      },
+      "panel_status": "done",
+      "panel_exec_s": 288.249,
+      "panel_error": null,
+      "panel_tail_s": 7.338,
+      "quality_vs_v11": {
+        "ref_file": "04_u24_switch_00001_.mp4",
+        "ssim_all": 1.0,
+        "psnr_avg_db": "inf"
+      },
+      "video": {
+        "file": "03_u24_switch_00001_.mp4",
+        "size_bytes": 19491282,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 362,
+        "duration_s": 15.0833,
+        "has_audio": true,
+        "node": "180"
+      },
+      "rtf_exec": 18.62,
+      "rtf_wall": 18.69,
+      "fps_gen": 1.289,
+      "vid_s_per_gpuh": 193.3,
+      "exec_cost_cny": 0.23409,
+      "wall_cost_cny": 0.23496,
+      "cny_per_vid_min_exec": 0.9312,
+      "cny_per_vid_min_wall": 0.9346,
+      "wh_per_vid_min": 133.24,
+      "finished_at": "2026-12-12T21:38:28.530768"
+    },
+    {
+      "run_tag": "04_u24_warm1",
+      "workflow_id": "API-U24-文武双修",
+      "mode": "warm_same",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "265:ModelPreviewOverrideKJ"
+      ],
+      "patch_modified_nodes": [
+        "266:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 547.669,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T21:47:36.207651",
+      "submit_http_status": 200,
+      "prompt_id": "faa5e86c-8c26-4117-9ed6-64157d60af04",
+      "status": "success",
+      "execution_seconds": 270.941,
+      "wall_seconds": 272.981,
+      "gpu": {
+        "sample_count": 449,
+        "duration_sampled_s": 272.44,
+        "sm_mean_pct": 73.35,
+        "sm_p50_pct": 100.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 18.71,
+        "mem_bw_mean_pct": 9.88,
+        "mem_bw_max_pct": 37.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31850.0,
+        "vram_mean_mib": 26430.5,
+        "vram_min_free_mib": 262.0,
+        "power_mean_w": 439.33,
+        "power_max_w": 586.12,
+        "energy_wh": 33.2471,
+        "temp_mean_c": 66.3,
+        "temp_max_c": 77.0,
+        "pclk_mean_mhz": 2487.0,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "1466"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 80923.0,
+        "staged_count": 10,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 1,
+        "log_prompt_executed_s": 270.94,
+        "pre_te_s": 5.55,
+        "te_to_dit_s": 27.25,
+        "dit_to_vae_s": 177.93,
+        "vae_to_end_s": 60.23
+      },
+      "panel_status": "done",
+      "panel_exec_s": 279.546,
+      "panel_error": null,
+      "panel_tail_s": 8.605,
+      "quality_vs_v11": {
+        "ref_file": "05_u24_warm1_00001_.mp4",
+        "ssim_all": 1.0,
+        "psnr_avg_db": "inf"
+      },
+      "video": {
+        "file": "04_u24_warm1_00001_.mp4",
+        "size_bytes": 17757678,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 362,
+        "duration_s": 15.0833,
+        "has_audio": true,
+        "node": "180"
+      },
+      "rtf_exec": 17.96,
+      "rtf_wall": 18.1,
+      "fps_gen": 1.336,
+      "vid_s_per_gpuh": 200.41,
+      "exec_cost_cny": 0.22578,
+      "wall_cost_cny": 0.22748,
+      "cny_per_vid_min_exec": 0.8981,
+      "cny_per_vid_min_wall": 0.9049,
+      "wh_per_vid_min": 132.25,
+      "finished_at": "2026-12-12T21:52:17.330440"
+    },
+    {
+      "run_tag": "05_u06v9_switch",
+      "workflow_id": "API-U06V9-9图3音",
+      "mode": "switch_diff",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "677:ModelPreviewOverrideKJ",
+        "3886:MiniMaxChunkFeedForward"
+      ],
+      "patch_modified_nodes": [
+        "3952:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.504,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T21:52:18.843732",
+      "submit_http_status": 200,
+      "prompt_id": "7783e30a-8fbe-4fd4-adcf-c23aafc37061",
+      "status": "success",
+      "execution_seconds": 134.006,
+      "wall_seconds": 135.168,
+      "gpu": {
+        "sample_count": 221,
+        "duration_sampled_s": 134.88,
+        "sm_mean_pct": 31.23,
+        "sm_p50_pct": 9.0,
+        "sm_p95_pct": 99.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 46.61,
+        "mem_bw_mean_pct": 8.44,
+        "mem_bw_max_pct": 45.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31842.0,
+        "vram_mean_mib": 20692.3,
+        "vram_min_free_mib": 270.0,
+        "power_mean_w": 224.69,
+        "power_max_w": 583.42,
+        "energy_wh": 8.418,
+        "temp_mean_c": 49.6,
+        "temp_max_c": 69.0,
+        "pclk_mean_mhz": 2442.4,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "3802"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 87383.0,
+        "staged_count": 16,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 3,
+        "log_prompt_executed_s": 134.01,
+        "pre_te_s": 6.58,
+        "te_to_dit_s": 34.47,
+        "dit_to_vae_s": 83.4,
+        "vae_to_end_s": 9.56
+      },
+      "panel_status": "done",
+      "panel_exec_s": 136.935,
+      "panel_error": null,
+      "panel_tail_s": 2.929,
+      "quality_vs_v11": {
+        "ref_file": "06_u06v9_switch_00001-audio.mp4",
+        "ssim_all": 0.945868,
+        "psnr_avg_db": 31.905
+      },
+      "video": {
+        "file": "05_u06v9_switch_00001-audio.mp4",
+        "size_bytes": 1637809,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 864,
+        "height": 480,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "732"
+      },
+      "rtf_exec": 25.94,
+      "rtf_wall": 26.16,
+      "fps_gen": 0.925,
+      "vid_s_per_gpuh": 138.8,
+      "exec_cost_cny": 0.11167,
+      "wall_cost_cny": 0.11264,
+      "cny_per_vid_min_exec": 1.2968,
+      "cny_per_vid_min_wall": 1.3081,
+      "wh_per_vid_min": 97.76,
+      "finished_at": "2026-12-12T21:54:36.338720"
+    },
+    {
+      "run_tag": "06_u06v9_warm1",
+      "workflow_id": "API-U06V9-9图3音",
+      "mode": "warm_same",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "677:ModelPreviewOverrideKJ",
+        "3886:MiniMaxChunkFeedForward"
+      ],
+      "patch_modified_nodes": [
+        "3952:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.504,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T21:54:37.852466",
+      "submit_http_status": 200,
+      "prompt_id": "63d47804-83b9-412f-a015-18b1502b0537",
+      "status": "success",
+      "execution_seconds": 82.286,
+      "wall_seconds": 83.146,
+      "gpu": {
+        "sample_count": 140,
+        "duration_sampled_s": 82.59,
+        "sm_mean_pct": 41.99,
+        "sm_p50_pct": 5.0,
+        "sm_p95_pct": 99.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 48.57,
+        "mem_bw_mean_pct": 11.69,
+        "mem_bw_max_pct": 44.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31852.0,
+        "vram_mean_mib": 21779.3,
+        "vram_min_free_mib": 260.0,
+        "power_mean_w": 285.14,
+        "power_max_w": 579.64,
+        "energy_wh": 6.5411,
+        "temp_mean_c": 53.0,
+        "temp_max_c": 69.0,
+        "pclk_mean_mhz": 2412.2,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "4106"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 35680.0,
+        "staged_count": 3,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 3,
+        "log_prompt_executed_s": 82.29,
+        "dit_to_vae_s": 72.76,
+        "vae_to_end_s": 9.36
+      },
+      "panel_status": "done",
+      "panel_exec_s": 87.929,
+      "panel_error": null,
+      "panel_tail_s": 5.643,
+      "quality_vs_v11": {
+        "ref_file": "07_u06v9_warm1_00001-audio.mp4",
+        "ssim_all": 0.957696,
+        "psnr_avg_db": 33.359
+      },
+      "video": {
+        "file": "06_u06v9_warm1_00001-audio.mp4",
+        "size_bytes": 1389906,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 864,
+        "height": 480,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "732"
+      },
+      "rtf_exec": 15.93,
+      "rtf_wall": 16.09,
+      "fps_gen": 1.507,
+      "vid_s_per_gpuh": 226.04,
+      "exec_cost_cny": 0.06857,
+      "wall_cost_cny": 0.06929,
+      "cny_per_vid_min_exec": 0.7963,
+      "cny_per_vid_min_wall": 0.8046,
+      "wh_per_vid_min": 75.96,
+      "finished_at": "2026-12-12T21:56:06.329928"
+    },
+    {
+      "run_tag": "07_u03_cold",
+      "workflow_id": "API-U03-minimax_h3_light2v-文生视频加速版API-V2",
+      "mode": "cold_free",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": true,
+      "patch_removed_nodes": [
+        "122:RAMCleanup"
+      ],
+      "patch_modified_nodes": [
+        "147:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.506,
+      "prep_free_s": 1.502,
+      "started_at": "2026-12-12T21:56:09.345449",
+      "submit_http_status": 200,
+      "prompt_id": "0b26a943-1ad0-4d05-a04e-21ac8c5d2226",
+      "status": "success",
+      "execution_seconds": 109.426,
+      "wall_seconds": 115.874,
+      "gpu": {
+        "sample_count": 190,
+        "duration_sampled_s": 115.44,
+        "sm_mean_pct": 27.58,
+        "sm_p50_pct": 3.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 60.53,
+        "mem_bw_mean_pct": 7.96,
+        "mem_bw_max_pct": 31.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31834.0,
+        "vram_mean_mib": 17520.5,
+        "vram_min_free_mib": 278.0,
+        "power_mean_w": 206.03,
+        "power_max_w": 575.47,
+        "energy_wh": 6.6068,
+        "temp_mean_c": 47.2,
+        "temp_max_c": 67.0,
+        "pclk_mean_mhz": 2417.6,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "6042"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 40492.0,
+        "staged_count": 4,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 1,
+        "log_prompt_executed_s": 109.43,
+        "pre_te_s": 4.13,
+        "te_to_dit_s": 25.45,
+        "dit_to_vae_s": 60.66,
+        "vae_to_end_s": 21.53
+      },
+      "panel_status": "done",
+      "panel_exec_s": 112.893,
+      "panel_error": null,
+      "panel_tail_s": 3.467,
+      "quality_vs_v11": {
+        "ref_file": "08_u03_cold_00001_.mp4",
+        "ssim_all": 0.992388,
+        "psnr_avg_db": 48.174
+      },
+      "video": {
+        "file": "07_u03_cold_00001_.mp4",
+        "size_bytes": 934361,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 864,
+        "height": 480,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "92"
+      },
+      "rtf_exec": 21.18,
+      "rtf_wall": 22.43,
+      "fps_gen": 1.133,
+      "vid_s_per_gpuh": 169.98,
+      "exec_cost_cny": 0.09119,
+      "wall_cost_cny": 0.09656,
+      "cny_per_vid_min_exec": 1.059,
+      "cny_per_vid_min_wall": 1.1214,
+      "wh_per_vid_min": 76.72,
+      "finished_at": "2026-12-12T21:58:07.539090"
+    },
+    {
+      "run_tag": "08_u03_warm1",
+      "workflow_id": "API-U03-minimax_h3_light2v-文生视频加速版API-V2",
+      "mode": "warm_same",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "122:RAMCleanup"
+      ],
+      "patch_modified_nodes": [
+        "147:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.504,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T21:58:09.051752",
+      "submit_http_status": 200,
+      "prompt_id": "c44ab37d-9bc4-4953-a10e-bc08871e3bdc",
+      "status": "success",
+      "execution_seconds": 83.984,
+      "wall_seconds": 84.841,
+      "gpu": {
+        "sample_count": 138,
+        "duration_sampled_s": 84.21,
+        "sm_mean_pct": 36.58,
+        "sm_p50_pct": 5.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 49.28,
+        "mem_bw_mean_pct": 10.51,
+        "mem_bw_max_pct": 31.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 28494.0,
+        "vram_mean_mib": 17771.1,
+        "vram_min_free_mib": 3618.0,
+        "power_mean_w": 252.06,
+        "power_max_w": 576.14,
+        "energy_wh": 5.8961,
+        "temp_mean_c": 50.4,
+        "temp_max_c": 69.0,
+        "pclk_mean_mhz": 2441.5,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "6042"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 25536.0,
+        "staged_count": 3,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 1,
+        "log_prompt_executed_s": 83.99,
+        "dit_to_vae_s": 61.64,
+        "vae_to_end_s": 22.13
+      },
+      "panel_status": "done",
+      "panel_exec_s": 87.083,
+      "panel_error": null,
+      "panel_tail_s": 3.099,
+      "quality_vs_v11": {
+        "ref_file": "09_u03_warm1_00001_.mp4",
+        "ssim_all": 0.991563,
+        "psnr_avg_db": 47.612
+      },
+      "video": {
+        "file": "08_u03_warm1_00001_.mp4",
+        "size_bytes": 936974,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 864,
+        "height": 480,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "92"
+      },
+      "rtf_exec": 16.25,
+      "rtf_wall": 16.42,
+      "fps_gen": 1.476,
+      "vid_s_per_gpuh": 221.47,
+      "exec_cost_cny": 0.06999,
+      "wall_cost_cny": 0.0707,
+      "cny_per_vid_min_exec": 0.8127,
+      "cny_per_vid_min_wall": 0.821,
+      "wh_per_vid_min": 68.47,
+      "finished_at": "2026-12-12T21:59:37.207782"
+    },
+    {
+      "run_tag": "09_u22_cold",
+      "workflow_id": "API-U22-9图3音",
+      "mode": "cold_free",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": true,
+      "patch_removed_nodes": [
+        "329:ModelPreviewOverrideKJ",
+        "401:MiniMaxChunkFeedForward"
+      ],
+      "patch_modified_nodes": [
+        "418:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.504,
+      "prep_free_s": 1.502,
+      "started_at": "2026-12-12T21:59:40.223056",
+      "submit_http_status": 200,
+      "prompt_id": "d2fc0d93-7826-4314-9c1b-7a17d4082e82",
+      "status": "success",
+      "execution_seconds": 186.492,
+      "wall_seconds": 193.367,
+      "gpu": {
+        "sample_count": 316,
+        "duration_sampled_s": 193.14,
+        "sm_mean_pct": 70.95,
+        "sm_p50_pct": 100.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 22.47,
+        "mem_bw_mean_pct": 13.41,
+        "mem_bw_max_pct": 43.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31856.0,
+        "vram_mean_mib": 23667.9,
+        "vram_min_free_mib": 256.0,
+        "power_mean_w": 413.56,
+        "power_max_w": 577.77,
+        "energy_wh": 22.1877,
+        "temp_mean_c": 62.9,
+        "temp_max_c": 76.0,
+        "pclk_mean_mhz": 2375.7,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "4586"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 84020.0,
+        "staged_count": 18,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 27,
+        "log_prompt_executed_s": 186.49,
+        "pre_te_s": 14.26,
+        "te_to_dit_s": 37.08,
+        "dit_to_vae_s": 129.06,
+        "vae_to_end_s": 9.35
+      },
+      "panel_status": "done",
+      "panel_exec_s": 193.915,
+      "panel_error": null,
+      "panel_tail_s": 7.423,
+      "quality_vs_v11": {
+        "ref_file": "10_u22_cold_00001-audio.mp4",
+        "ssim_all": 0.882065,
+        "psnr_avg_db": 26.212
+      },
+      "video": {
+        "file": "09_u22_cold_00001-audio.mp4",
+        "size_bytes": 1507597,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 864,
+        "height": 480,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "364"
+      },
+      "rtf_exec": 36.09,
+      "rtf_wall": 37.43,
+      "fps_gen": 0.665,
+      "vid_s_per_gpuh": 99.74,
+      "exec_cost_cny": 0.15541,
+      "wall_cost_cny": 0.16114,
+      "cny_per_vid_min_exec": 1.8047,
+      "cny_per_vid_min_wall": 1.8713,
+      "wh_per_vid_min": 257.66,
+      "finished_at": "2026-12-12T22:02:56.910922"
+    },
+    {
+      "run_tag": "10_u22_warm1",
+      "workflow_id": "API-U22-9图3音",
+      "mode": "warm_same",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "329:ModelPreviewOverrideKJ",
+        "401:MiniMaxChunkFeedForward"
+      ],
+      "patch_modified_nodes": [
+        "418:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.503,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T22:02:58.421742",
+      "submit_http_status": 200,
+      "prompt_id": "a152973f-2199-46de-9b08-c3df4a42569c",
+      "status": "success",
+      "execution_seconds": 135.192,
+      "wall_seconds": 136.195,
+      "gpu": {
+        "sample_count": 223,
+        "duration_sampled_s": 135.74,
+        "sm_mean_pct": 72.73,
+        "sm_p50_pct": 99.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 21.52,
+        "mem_bw_mean_pct": 11.75,
+        "mem_bw_max_pct": 43.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31832.0,
+        "vram_mean_mib": 26095.2,
+        "vram_min_free_mib": 280.0,
+        "power_mean_w": 452.55,
+        "power_max_w": 580.49,
+        "energy_wh": 17.0636,
+        "temp_mean_c": 66.8,
+        "temp_max_c": 76.0,
+        "pclk_mean_mhz": 2356.1,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "3866"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 43243.0,
+        "staged_count": 5,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 27,
+        "log_prompt_executed_s": 135.19,
+        "dit_to_vae_s": 125.92,
+        "vae_to_end_s": 9.19
+      },
+      "panel_status": "done",
+      "panel_exec_s": 138.081,
+      "panel_error": null,
+      "panel_tail_s": 2.889,
+      "quality_vs_v11": null,
+      "video": {
+        "file": "10_u22_warm1_00001-audio.mp4",
+        "size_bytes": 1759648,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 864,
+        "height": 480,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "364"
+      },
+      "rtf_exec": 26.17,
+      "rtf_wall": 26.36,
+      "fps_gen": 0.917,
+      "vid_s_per_gpuh": 137.58,
+      "exec_cost_cny": 0.11266,
+      "wall_cost_cny": 0.1135,
+      "cny_per_vid_min_exec": 1.3083,
+      "cny_per_vid_min_wall": 1.318,
+      "wh_per_vid_min": 198.16,
+      "finished_at": "2026-12-12T22:05:16.695772"
+    },
+    {
+      "run_tag": "11_u30_cold",
+      "workflow_id": "API-U30",
+      "mode": "cold_free",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": true,
+      "patch_removed_nodes": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ"
+      ],
+      "patch_modified_nodes": [
+        "313:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.507,
+      "prep_free_s": 1.502,
+      "started_at": "2026-12-12T22:05:19.713891",
+      "submit_http_status": 200,
+      "prompt_id": "c63dac6b-b3d3-4dbf-9623-6462ffab90b2",
+      "status": "success",
+      "execution_seconds": 154.583,
+      "wall_seconds": 160.811,
+      "gpu": {
+        "sample_count": 263,
+        "duration_sampled_s": 160.45,
+        "sm_mean_pct": 32.33,
+        "sm_p50_pct": 4.0,
+        "sm_p95_pct": 99.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 55.89,
+        "mem_bw_mean_pct": 9.16,
+        "mem_bw_max_pct": 43.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31834.0,
+        "vram_mean_mib": 21643.7,
+        "vram_min_free_mib": 278.0,
+        "power_mean_w": 234.58,
+        "power_max_w": 580.0,
+        "energy_wh": 10.4551,
+        "temp_mean_c": 50.4,
+        "temp_max_c": 72.0,
+        "pclk_mean_mhz": 2422.5,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "3770"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 114941.0,
+        "staged_count": 18,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 3,
+        "log_prompt_executed_s": 154.59,
+        "pre_te_s": 6.69,
+        "te_to_dit_s": 30.68,
+        "dit_to_vae_s": 106.92,
+        "vae_to_end_s": 11.89
+      },
+      "panel_status": "done",
+      "panel_exec_s": 163.397,
+      "panel_error": null,
+      "panel_tail_s": 8.814,
+      "quality_vs_v11": {
+        "ref_file": "11_u30_cold_00001-audio.mp4",
+        "ssim_all": 0.97322,
+        "psnr_avg_db": 36.449
+      },
+      "video": {
+        "file": "11_u30_cold_00001-audio.mp4",
+        "size_bytes": 2349531,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "141"
+      },
+      "rtf_exec": 29.92,
+      "rtf_wall": 31.12,
+      "fps_gen": 0.802,
+      "vid_s_per_gpuh": 120.32,
+      "exec_cost_cny": 0.12882,
+      "wall_cost_cny": 0.13401,
+      "cny_per_vid_min_exec": 1.496,
+      "cny_per_vid_min_wall": 1.5562,
+      "wh_per_vid_min": 121.41,
+      "finished_at": "2026-12-12T22:08:07.966136"
+    },
+    {
+      "run_tag": "12_u30_warm1",
+      "workflow_id": "API-U30",
+      "mode": "warm_same",
+      "vram_cleanup_mode": "preserve_cache",
+      "do_free": false,
+      "patch_removed_nodes": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ"
+      ],
+      "patch_modified_nodes": [
+        "313:VRAMCleanup.offload_cache=False"
+      ],
+      "wait_for_idle_s": 1.505,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T22:08:09.481794",
+      "submit_http_status": 200,
+      "prompt_id": "cac41a14-bbfb-40c1-9881-b597095ebef6",
+      "status": "success",
+      "execution_seconds": 92.13,
+      "wall_seconds": 93.018,
+      "gpu": {
+        "sample_count": 155,
+        "duration_sampled_s": 92.46,
+        "sm_mean_pct": 53.48,
+        "sm_p50_pct": 91.0,
+        "sm_p95_pct": 99.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 40.65,
+        "mem_bw_mean_pct": 14.86,
+        "mem_bw_max_pct": 43.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 27648.0,
+        "vram_mean_mib": 20458.7,
+        "vram_min_free_mib": 4464.0,
+        "power_mean_w": 352.14,
+        "power_max_w": 580.91,
+        "energy_wh": 9.0437,
+        "temp_mean_c": 57.7,
+        "temp_max_c": 73.0,
+        "pclk_mean_mhz": 2417.7,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "3802"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 63238.0,
+        "staged_count": 5,
+        "vram_cleanup_hits": 1,
+        "ram_cleanup_hits": 1,
+        "graph_breaks_total": 3,
+        "log_prompt_executed_s": 92.13,
+        "dit_to_vae_s": 79.23,
+        "vae_to_end_s": 12.72
+      },
+      "panel_status": "done",
+      "panel_exec_s": 96.972,
+      "panel_error": null,
+      "panel_tail_s": 4.842,
+      "quality_vs_v11": null,
+      "video": {
+        "file": "12_u30_warm1_00001-audio.mp4",
+        "size_bytes": 2970592,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "141"
+      },
+      "rtf_exec": 17.83,
+      "rtf_wall": 18.0,
+      "fps_gen": 1.346,
+      "vid_s_per_gpuh": 201.89,
+      "exec_cost_cny": 0.07677,
+      "wall_cost_cny": 0.07751,
+      "cny_per_vid_min_exec": 0.8916,
+      "cny_per_vid_min_wall": 0.9002,
+      "wh_per_vid_min": 105.02,
+      "finished_at": "2026-12-12T22:09:47.581902"
+    }
+  ],
+  "ablation_runs_aggressive_remove_vram_cleanup": [
+    {
+      "run_tag": "01_u00_cold",
+      "workflow_id": "API-U00-闹闹版_s",
+      "mode": "cold_free",
+      "do_free": true,
+      "te_boundary_unload": false,
+      "patch_removed_nodes": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ",
+        "313:VRAMCleanup"
+      ],
+      "patch_inserted_nodes": [],
+      "wait_for_idle_s": 603.525,
+      "prep_free_s": 1.502,
+      "started_at": "2026-12-12T20:36:06.419245",
+      "submit_http_status": 200,
+      "prompt_id": "74d8431f-9213-4525-ac33-d2921f4cb125",
+      "status": "success",
+      "execution_seconds": 163.117,
+      "wall_seconds": 168.825,
+      "gpu": {
+        "sample_count": 276,
+        "duration_sampled_s": 168.36,
+        "sm_mean_pct": 57.62,
+        "sm_p50_pct": 98.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 23.55,
+        "mem_bw_mean_pct": 13.29,
+        "mem_bw_max_pct": 42.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 32028.0,
+        "vram_mean_mib": 25841.2,
+        "vram_min_free_mib": 84.0,
+        "power_mean_w": 367.28,
+        "power_max_w": 580.94,
+        "energy_wh": 17.1759,
+        "temp_mean_c": 56.5,
+        "temp_max_c": 76.0,
+        "pclk_mean_mhz": 2404.4,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "29754"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 97623.0,
+        "staged_count": 18,
+        "vram_cleanup_hits": 0,
+        "ram_cleanup_hits": 0,
+        "graph_breaks_total": 5,
+        "log_prompt_executed_s": 163.12,
+        "pre_te_s": 8.15,
+        "te_to_dit_s": 29.63,
+        "dit_to_vae_s": 111.61,
+        "vae_to_end_s": 13.74
+      },
+      "panel_status": "done",
+      "panel_exec_s": 165.663,
+      "panel_error": null,
+      "panel_tail_s": 2.546,
+      "quality_vs_v11": {
+        "ref_file": "01_u00_cold_00001-audio.mp4",
+        "ssim_all": 0.946433,
+        "psnr_avg_db": 31.694
+      },
+      "video": {
+        "file": "01_u00_cold_00001-audio.mp4",
+        "size_bytes": 1967718,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "141"
+      },
+      "rtf_exec": 31.57,
+      "rtf_wall": 32.68,
+      "fps_gen": 0.76,
+      "vid_s_per_gpuh": 114.03,
+      "exec_cost_cny": 0.13593,
+      "wall_cost_cny": 0.14069,
+      "cny_per_vid_min_exec": 1.5785,
+      "cny_per_vid_min_wall": 1.6338,
+      "wh_per_vid_min": 199.46,
+      "finished_at": "2026-12-12T20:38:57.973275"
+    },
+    {
+      "run_tag": "02_u00_warm1",
+      "workflow_id": "API-U00-闹闹版_s",
+      "mode": "warm_same",
+      "do_free": false,
+      "te_boundary_unload": false,
+      "patch_removed_nodes": [
+        "143:MiniMaxChunkFeedForward",
+        "208:ModelPreviewOverrideKJ",
+        "313:VRAMCleanup"
+      ],
+      "patch_inserted_nodes": [],
+      "wait_for_idle_s": 540.941,
+      "prep_free_s": 0.0,
+      "started_at": "2026-12-12T20:47:58.927147",
+      "submit_http_status": 200,
+      "prompt_id": "3dd9ef3d-1002-4bd1-a117-00d003ea045c",
+      "status": "success",
+      "execution_seconds": 165.213,
+      "wall_seconds": 166.327,
+      "gpu": {
+        "sample_count": 273,
+        "duration_sampled_s": 166.17,
+        "sm_mean_pct": 58.62,
+        "sm_p50_pct": 95.0,
+        "sm_p95_pct": 100.0,
+        "sm_max_pct": 100.0,
+        "sm_idle_ratio_pct": 23.81,
+        "mem_bw_mean_pct": 13.64,
+        "mem_bw_max_pct": 43.0,
+        "nvenc_mean_pct": 0.0,
+        "nvenc_max_pct": 0.0,
+        "nvdec_max_pct": 0.0,
+        "vram_peak_mib": 31832.0,
+        "vram_mean_mib": 25977.1,
+        "vram_min_free_mib": 280.0,
+        "power_mean_w": 372.39,
+        "power_max_w": 582.98,
+        "energy_wh": 17.1884,
+        "temp_mean_c": 59.8,
+        "temp_max_c": 76.0,
+        "pclk_mean_mhz": 2406.9,
+        "compute_apps": [
+          {
+            "pid": "477559",
+            "name": "/root/miniconda3/bin/python",
+            "vram_mib": "28890"
+          }
+        ]
+      },
+      "log_stages": {
+        "staged_mb_total": 97623.0,
+        "staged_count": 18,
+        "vram_cleanup_hits": 0,
+        "ram_cleanup_hits": 0,
+        "graph_breaks_total": 5,
+        "log_prompt_executed_s": 165.21,
+        "pre_te_s": 8.19,
+        "te_to_dit_s": 31.15,
+        "dit_to_vae_s": 111.95,
+        "vae_to_end_s": 13.94
+      },
+      "panel_status": "done",
+      "panel_exec_s": 170.154,
+      "panel_error": null,
+      "panel_tail_s": 4.941,
+      "quality_vs_v11": {
+        "ref_file": "02_u00_warm1_00001-audio.mp4",
+        "ssim_all": 0.966534,
+        "psnr_avg_db": 35.64
+      },
+      "video": {
+        "file": "02_u00_warm1_00001-audio.mp4",
+        "size_bytes": 2023933,
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": 1280,
+        "height": 704,
+        "fps": 24.0,
+        "nb_frames": 124,
+        "duration_s": 5.1667,
+        "has_audio": true,
+        "node": "141"
+      },
+      "rtf_exec": 31.98,
+      "rtf_wall": 32.19,
+      "fps_gen": 0.751,
+      "vid_s_per_gpuh": 112.58,
+      "exec_cost_cny": 0.13768,
+      "wall_cost_cny": 0.13861,
+      "cny_per_vid_min_exec": 1.5988,
+      "cny_per_vid_min_wall": 1.6096,
+      "wh_per_vid_min": 199.61,
+      "finished_at": "2026-12-12T20:50:49.942668"
+    }
+  ],
+  "ablation_oom_observation": {
+    "mode": "vram_cleanup_mode=remove",
+    "trigger": "Live 6-reference-image API-U06V9 (25.9 GB int8_convrot MiniMaxH3TEModel_) immediately following U00 aggressive run with 20 GB DiT + 5 GB VAE resident in CUDA memory",
+    "error": "OOM in #3950 MiniMaxH3ReferenceToVideo (Free VRAM: 1.69 MiB)",
+    "resolution": "Switched production default to vram_cleanup_mode=preserve_cache (offload_model=True, offload_cache=False); subsequent live API-U06V9 and all 12/12 controlled runs passed with 0 OOM"
+  }
+}
