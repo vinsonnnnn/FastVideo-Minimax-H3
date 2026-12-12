@@ -152,17 +152,18 @@ def image_options(plan):
 
 
 
-# 2026-11-15 isolated RTX 5090 measurements published in the workflow benchmark.
-BENCHMARK_SECONDS = {'API-A01':126,'API-B18':48,'API-C16':81,'API-C19':121,'API-D14':97,'API-D18':128,
-                     'API-T4':92,'API-T10':70,'API-T15':45,'API-U00-闹闹版':174,'API-U03-minimax_h3_light':97,
-                     'API-U06-9图版':93,'API-U08':119,'API-U32':96,'API-M20':28,'API-Z10':30}
+# 2026-12-12 v1.2 Method-1 & production p50 RTX 5090 measurements.
+BENCHMARK_SECONDS = {'API-A01':41,'API-B18':33,'API-B20':48,'API-C16':22,'API-D18':67,
+                     'API-T4':84,'API-T15':21,'API-U24-文武双修':271,'API-U06V9-9图3音':82,
+                     'API-U03-minimax_h3_light':84,'API-U00-闹闹版':176,'API-U30':92,
+                     'API-H28':174,'API-M20':20,'API-Z10':25}
 
 WORKFLOW_GROUPS = (
     ('角色设定', ('API-T4','API-C19','API-B13','API-C18')),
     ('场景与道具', ('API-C16','API-B18','API-A01')),
-    ('分镜图', ('API-T10','API-D14','API-D18')),
-    ('补帧与放大', ('API-M','API-D20')),
-    ('风格转绘', ('API-A08','API-B20','API-T15')),
+    ('分镜图', ('API-D18','API-T10','API-D14')),
+    ('补帧与放大', ('API-M','API-Z10','API-D20')),
+    ('风格转绘', ('API-B20','API-T15','API-A08')),
 )
 
 
@@ -174,18 +175,27 @@ def workflow_group(plan):
     return next((label for label,prefixes in WORKFLOW_GROUPS if plan['id'].startswith(prefixes)), '其他图像工作流')
 
 
-
 VIDEO_LABELS = {
-    'API-U00-闹闹版_s': ('U00 · H3 多参考', '多主体、服饰和场景同框'),
-    'API-U06V9-9图3音': ('U06 · H3 多参考', '多主体同框与复杂动作'),
-    'API-U22-9图3音': ('U22 · H3 多参考', '多参考镜头与音画生成'),
-    'API-U24-文武双修': ('U24 · 文武双修 T8', '适合文戏与动作混合的镜头'),
-    'API-U30': ('U30 · H3 多参考', '场景和角色的多参考镜头'),
-    'API-U08': ('U08 · H3 多参考二采', '适合需要二次采样精修的镜头'),
-    'API-U32': ('U32 · H3 多参考', '多参考动作镜头'),
-    'API-U06-9图版API-V5': ('U06V5 · H3 多图参考', '多张角色、服饰和场景图'),
-    'API-U03-minimax_h3_light2v-文生视频加速版API-V2': ('U03 · H3 文生视频加速', '仅凭文案生成，适合快速试镜'),
-    'API-U03-minimax_h3_文生视频基础版API-V2': ('U03 · H3 文生视频基础', '纯文案生成的基础档'),
+    'API-U24-文武双修': ('01 · H3-Hybrid(文武双修) · 推荐默认/15s多参考最稳', '原生支持15s长镜头，NVFP4轻显存0 OOM，文戏与动作均衡首选'),
+    'API-U06V9-9图3音': ('02 · H3-Singularity(U06V9) · 多图多音极速短镜头', '单次采样+稀疏注意力，热态82s/0.80元分，多主体同框快出'),
+    'API-U03-minimax_h3_light2v-文生视频加速版API-V2': ('03 · H3-FL2VA(U03加速) · 纯文案快速试镜唯一选', '无需参考图，NVFP4+8步Turbo，热态84s，适合文案快速试镜'),
+    'API-U00-闹闹版_s': ('04 · H3-封装版(U00) · 9图1视频3音全模态兜底', '主力中唯一支持参考视频输入，复杂多模态参考兜底'),
+    'API-U30': ('05 · H3-Singularity二采(U30) · 高精二采精修镜头', '3D Latent二采精修，热态92s且显存余量4.5GB，重点镜头提细节'),
+}
+
+WORKFLOW_DISPLAY_LABELS = {
+    **VIDEO_LABELS,
+    'API-H28-LTX2.3-高动态图生视频': ('06 · LTX-2.3(H28) · 单图高动态极速图生视频', '22B蒸馏FP8无清库，热态67s/0.70元分，单图大动态镜头首选'),
+    'API-T15-MJ风格文生图': ('07 · Krea2-INT8(T15) · 电影质感20s极速文生图', 'Krea2 Turbo INT8电影LoRA，p50 20.5s，高频概念图/空镜首选'),
+    'API-C16-短剧文生图专用-支持场景-角色': ('08 · Z-Image(C16) · 短剧场景与角色1080p直出', 'Z-Image 8步蒸馏+SeedVR2放大，p50 21.8s直出1942×1080'),
+    'API-B18-Qwenimage2.1': ('09 · Qwen-Image2.1(B18) · 通用高精度中文提示词生图', 'Qwen-Image 2.1 INT8，p50 33.1s，中文长指令遵循度最佳'),
+    'API-A01-文生图-Qwen2512高清放大': ('10 · Qwen2512+SeedVR2(A01) · 4K写实超清底图生成', '4步Lightning+写实LoRA+SeedVR2，p50 40.6s直出3686×2048'),
+    'API-D18-klein9b真人剧制造机-多图编辑': ('11 · Flux2-Klein9B(D18) · 多图融合编辑换装同框', 'Klein 9B+LLM辅助+SeedVR2，16路参数支持多角色合成与换装'),
+    'API-B20-Qwen-Image-2.1-Turbo高速编辑版': ('12 · Qwen-Image2.1-Turbo(B20) · 单图轻量快速指令修图', '单图快速局部编辑，p50 48.4s，适合轻量改图'),
+    'API-T4-Krea2-int8-角色设定三视图': ('13 · Krea2-INT8(T4) · 角色设定标准三视图首选', 'RedCraft Krea2 INT8+LLM提示词改写，p50 84s稳定出正侧背三视图'),
+    'API-M20-RelayVSR视频高速超分2x': ('14 · RelayVSR-INT8(M20) · 视频2x高速超分放大', '约20s极速2倍空间超分，显存仅13.1GB，配480p快出提画质'),
+    'API-Z10-专业视频补帧': ('15 · GIMM-VFI(Z10) · 视频24→48fps流畅补帧', '约25s轻量插帧，显存仅5.9GB，提升动作流畅度'),
+    'API-Z-连通测试': ('16 · 系统探针(Z) · 0.2s接口与队列连通自检', '无大模型轻量探针，校验上传、排队与返回链路'),
 }
 
 
@@ -241,17 +251,18 @@ def workflow_details(runtime):
                  and node['health'].get('healthy') and plan['id'] in node['health'].get('available_workflows', [])]
         status = '空闲' if any(n['free_slots'] for n in nodes) else '繁忙' if nodes else '暂不可派发'
         extra = descriptions.get(plan['id'], {})
+        default_label, default_desc = WORKFLOW_DISPLAY_LABELS.get(plan['id'], (plan['id'].removeprefix('API-'), ''))
         benchmark=next((seconds for prefix,seconds in BENCHMARK_SECONDS.items() if plan['id'].startswith(prefix)),None)
         estimate=round(median(row['seconds'] for row in recent)) if len(recent)>=3 else benchmark
         options={} if video else image_options(plan)
         for entry in options.get('size_matrix',[]):
             entry['estimated_seconds']=estimate
-        details.append({'id':plan['id'], 'title':extra.get('title') or plan['id'].removeprefix('API-'),
+        details.append({'id':plan['id'], 'title':extra.get('title') or default_label,
                         'group':extra.get('group') or workflow_group(plan), 'status':status,
                         'execution':'ComfyUI · GPU 节点', 'billing':'2 积分/秒' if video else '占用 GPU，暂无视频积分扣费',
                         'estimated_seconds':estimate,
                         'reference_required':plan.get('reference_required',False), 'reference_slots':image_capacity(plan),
-                        'description':extra.get('description',''), 'category':plan['category'], 'supports_prompt':has_prompt,
+                        'description':extra.get('description') or default_desc, 'category':plan['category'], 'supports_prompt':has_prompt,
                         'postprocess':bool(plan.get('postprocess')),
                         'credits_per_second':2 if video else 0,
                         **({'aspect_ratios':list(VIDEO_RATIOS), 'video_qualities':video_qualities(plan)}

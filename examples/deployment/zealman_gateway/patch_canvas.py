@@ -12,13 +12,18 @@ def presets():
     common={'provider':'mirror','audios':0,'videos':0,'durationDefault':5,'durationOptions':list(range(1,16)),
             'megapixelsOptions':[.4,.9,2],'megapixelsDefault':.4,'megapixelsLabel':'基础分辨率','sizeMultiple':32,
             'note':'GPU资源池账号队列 · 每秒2积分 · 生成失败退回积分'}
-    reference=[]
-    for workflow,label in [('API-U00-闹闹版_s','U00 · H3多参考'),('API-U06V9-9图3音','U06V9 · H3多参考'),('API-U22-9图3音','U22 · H3多参考'),('API-U30','U30 · H3多参考'),('API-U08','U08 · H3 多参考二采'),('API-U32','U32 · H3 多参考')]:
-        reference.append({**common,'id':workflow,'label':label,'images':9,'requireImage':True,'durationKey':'seconds','sizeMode':'aspect','aspectKey':'aspect_ratio','megapixelsKey':'megapixels'})
-    reference.append({**common,'id':'API-U06-9图版API-V5','label':'U06 V5 · H3 多图参考','images':9,'requireImage':True,
-                      'durationKey':'value','sizeMode':'wh','widthKey':'param_4','heightKey':'param_5'})
-    for workflow,label in [('API-U03-minimax_h3_light2v-文生视频加速版API-V2','U03 · H3文生视频加速'),('API-U03-minimax_h3_文生视频基础版API-V2','U03 · H3文生视频基础')]:
-        reference.append({**common,'id':workflow,'label':label,'images':0,'durationKey':'value','sizeMode':'wh','widthKey':'param_4','heightKey':'param_5'})
+    reference=[
+        {**common,'id':'API-U24-文武双修','label':'01 · H3-Hybrid(文武双修) · 推荐默认/15s多参考最稳','images':9,'requireImage':True,
+         'new':True,'durationKey':'value','sizeMode':'aspect','aspectKey':'aspect_ratio','megapixelsKey':'megapixels'},
+        {**common,'id':'API-U06V9-9图3音','label':'02 · H3-Singularity(U06V9) · 多图多音极速短镜头','images':9,'requireImage':True,
+         'durationKey':'seconds','sizeMode':'aspect','aspectKey':'aspect_ratio','megapixelsKey':'megapixels'},
+        {**common,'id':'API-U03-minimax_h3_light2v-文生视频加速版API-V2','label':'03 · H3-FL2VA(U03加速) · 纯文案快速试镜唯一选','images':0,
+         'durationKey':'value','sizeMode':'wh','widthKey':'param_4','heightKey':'param_5'},
+        {**common,'id':'API-U00-闹闹版_s','label':'04 · H3-封装版(U00) · 9图1视频3音全模态兜底','images':9,'requireImage':True,
+         'durationKey':'seconds','sizeMode':'aspect','aspectKey':'aspect_ratio','megapixelsKey':'megapixels'},
+        {**common,'id':'API-U30','label':'05 · H3-Singularity二采(U30) · 高精二采精修镜头','images':9,'requireImage':True,
+         'durationKey':'seconds','sizeMode':'aspect','aspectKey':'aspect_ratio','megapixelsKey':'megapixels'},
+    ]
     return reference
 
 

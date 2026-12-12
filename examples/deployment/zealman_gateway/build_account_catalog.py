@@ -9,24 +9,30 @@ from pathlib import Path
 
 POSTPROCESS={'API-M20-RelayVSR视频高速超分2x','API-Z10-专业视频补帧'}
 
+CURATED_IMAGE_WORKFLOWS = {
+    'API-T15-MJ风格文生图',
+    'API-C16-短剧文生图专用-支持场景-角色',
+    'API-B18-Qwenimage2.1',
+    'API-A01-文生图-Qwen2512高清放大',
+    'API-D18-klein9b真人剧制造机-多图编辑',
+    'API-B20-Qwen-Image-2.1-Turbo高速编辑版',
+    'API-T4-Krea2-int8-角色设定三视图',
+}
+
 VIDEO_DURATION = {
-    'API-U03-minimax_h3_light2v-文生视频加速版API-V2': '141:value',
-    'API-U03-minimax_h3_文生视频基础版API-V2': '139:value',
-    'API-U00-闹闹版_s': '259:seconds',
-    'API-U06V9-9图3音': '3892:seconds',
-    'API-U22-9图3音': '403:seconds',
     'API-U24-文武双修': '27:value',
+    'API-U06V9-9图3音': '3892:seconds',
+    'API-U03-minimax_h3_light2v-文生视频加速版API-V2': '141:value',
+    'API-U00-闹闹版_s': '259:seconds',
     'API-U30': '259:seconds',
-    'API-U06-9图版API-V5': '132:value',
-    'API-U08': '8:value',
-    'API-U32': '27:value',
 }
 
 
 def build(plans):
     result = []
     for item in plans:
-        if item['id'] not in VIDEO_DURATION and item['id'] not in POSTPROCESS and item['category'] != '图像':
+        is_curated_image = item['category'] == '图像' and item['id'] in CURATED_IMAGE_WORKFLOWS
+        if item['id'] not in VIDEO_DURATION and item['id'] not in POSTPROCESS and not is_curated_image:
             continue
         template = item['workflow_template']
         config = template['_api_config']

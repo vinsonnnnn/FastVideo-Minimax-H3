@@ -32,7 +32,7 @@
       "name": "短剧对白",
       "enabled": true,
       "executor": "dialogue",
-      "reference_workflow": "API-U22-9图3音",
+      "reference_workflow": "API-U06V9-9图3音",
       "reference": {"min": 1, "max": 4, "roles": ["character", "character", "scene", "scene"]},
       "durations": [5, 10],
       "aspect_ratios": ["9:16", "16:9"],
