@@ -4,6 +4,7 @@ Mount through install() in studio_api. No payment success is inferred from a
 browser return URL: verified provider transactions or verified manual receipts credit an order.
 """
 import argparse
+import asyncio
 import contextlib
 import contextvars
 import hashlib
@@ -203,7 +204,7 @@ class Accounts:
                     f"AND json_extract(context_json,'$.node_shot_id') IN ({slots}) AND status IN ('queued','preparing','submitting','running','review')",
                     (user['id'],body['node_graph_id'],*identifiers)).fetchone():
                     raise HTTPException(409,'该镜头已有待处理任务')
-            active = db.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND status IN ('queued','preparing','submitting','running','review')", (user['id'],)).fetchone()[0]
+            active = db.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND status IN ('queued','frozen','preparing','submitting','running','review')", (user['id'],)).fetchone()[0]
             if active >= 30:
                 raise HTTPException(429, '待处理任务最多30个，请等待完成')
             job_id = secrets.token_hex(16)
@@ -234,6 +235,13 @@ class Accounts:
         result['submitted_at']=row.get('submitted_at')
         result['cancel_requested']=bool(row.get('cancel_requested'))
         return result
+
+    @classmethod
+    def admin_job_public(cls, row):
+        item = cls.job_public(row)
+        item['user_id'] = row['user_id']
+        item['username'] = row.get('username', '')
+        return item
 
     def finish(self, job_id, success, result=None, error=None):
         with self.transaction() as db:
@@ -319,12 +327,27 @@ class ConfirmInput(Input):
 
 
 class Adjustment(Input):
-    delta: StrictInt = Field(ge=-1_000_000, le=1_000_000)
+    delta: StrictInt = Field(ge=-100_000_000, le=100_000_000)
     expires_at: str | None = None
     confirmed: bool = False
     reason: str = Field(min_length=4, max_length=200)
     skip_continuity: bool = False
     idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+class AdminPasswordReset(Input):
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminSetCredits(Input):
+    target_credits: StrictInt = Field(ge=0, le=100_000_000)
+    expires_at: str | None = None
+    reason: str = Field(default='管理员配置积分', min_length=2, max_length=200)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+class AdminJobAction(Input):
+    reason: str = Field(default='', max_length=200)
 
 
 class StatusInput(Input):
@@ -716,10 +739,52 @@ def install(app, root, panel, catalog=None, start_worker=True):
         if actor['role'] not in READ_ROLES:
             raise HTTPException(403,'没有积分管理权限')
         if actor['role']=='support':
-            return {'users':[],'orders':[],'review_jobs':[],'ledger':ledger_rows(accounts)}
-        return {'users': [accounts.public(row) for row in accounts.rows(
-                    'SELECT users.*,EXISTS(SELECT 1 FROM credit_internal WHERE name=users.normalized) AS internal '
-                    'FROM users ORDER BY created_at DESC')],
+            return {'users':[],'orders':[],'review_jobs':[],'active_jobs':[],'summary':{},'ledger':ledger_rows(accounts)}
+        job_stats = {
+            row['user_id']: {
+                'total': int(row['total'] or 0),
+                'running': int(row['running'] or 0),
+                'queued': int(row['queued'] or 0),
+                'frozen': int(row['frozen'] or 0),
+            }
+            for row in accounts.rows(
+                """SELECT user_id,
+                          COUNT(*) AS total,
+                          SUM(CASE WHEN status IN ('preparing','submitting','running') THEN 1 ELSE 0 END) AS running,
+                          SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued,
+                          SUM(CASE WHEN status='frozen' THEN 1 ELSE 0 END) AS frozen
+                   FROM jobs GROUP BY user_id"""
+            )
+        }
+        users = [
+            accounts.public(row) | {'jobs': job_stats.get(row['id'], {'total': 0, 'running': 0, 'queued': 0, 'frozen': 0})}
+            for row in accounts.rows(
+                'SELECT users.*,EXISTS(SELECT 1 FROM credit_internal WHERE name=users.normalized) AS internal '
+                'FROM users ORDER BY created_at DESC'
+            )
+        ]
+        active_jobs = [
+            accounts.admin_job_public(row)
+            for row in accounts.rows(
+                """SELECT j.*, u.username FROM jobs j JOIN users u ON u.id=j.user_id
+                   WHERE j.status IN ('preparing','submitting','running','queued','frozen','review')
+                   ORDER BY CASE j.status
+                       WHEN 'running' THEN 0 WHEN 'submitting' THEN 1 WHEN 'preparing' THEN 2
+                       WHEN 'queued' THEN 3 WHEN 'frozen' THEN 4 ELSE 5 END, j.created_at ASC
+                   LIMIT 200"""
+            )
+        ]
+        summary = {
+            'total_users': len(users),
+            'active_users': sum(1 for item in users if item['status'] == 'active'),
+            'disabled_users': sum(1 for item in users if item['status'] != 'active'),
+            'running_jobs': sum(1 for item in active_jobs if item['status'] in ('preparing', 'submitting', 'running')),
+            'queued_jobs': sum(1 for item in active_jobs if item['status'] == 'queued'),
+            'frozen_jobs': sum(1 for item in active_jobs if item['status'] == 'frozen'),
+        }
+        return {'users': users,
+                'summary': summary,
+                'active_jobs': active_jobs,
                 'orders': accounts.rows('SELECT o.*,u.username FROM orders o JOIN users u ON o.user_id=u.id ORDER BY o.created_at DESC LIMIT 200') if actor['role']=='admin' else [],
                 'review_jobs': [accounts.job_public(row) for row in accounts.rows("SELECT * FROM jobs WHERE status='review'")] if actor['role']=='admin' else [],
                 'ledger': accounts.rows('SELECT l.*,u.username FROM ledger l JOIN users u ON l.user_id=u.id ORDER BY l.id DESC LIMIT 200')}
@@ -756,6 +821,221 @@ def install(app, root, panel, catalog=None, start_worker=True):
                                    actor['id'],request_ip(request),reference)
         return {'ok': True}
 
+    @app.post('/accounts/admin/users/{user_id}/credits/set')
+    def set_user_credits(user_id: str, body: AdminSetCredits, request: Request):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '没有积分管理权限')
+        reason = body.reason.strip()
+        if len(reason) < 2:
+            raise HTTPException(422, '请填写配置理由（至少2个字）')
+        with accounts.transaction() as db:
+            if not db.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
+                raise HTTPException(404, '账号不存在')
+            reference = 'set:' + actor['id'] + ':' + body.idempotency_key
+            fingerprint = digest(json.dumps([user_id, body.target_credits, body.expires_at, reason]))
+            old = db.execute('SELECT fingerprint FROM credit_operations WHERE reference=?', (reference,)).fetchone()
+            if old:
+                if old[0] != fingerprint:
+                    raise HTTPException(409, '配置标识与之前操作不一致')
+                row = db.execute('SELECT credits FROM users WHERE id=?', (user_id,)).fetchone()
+                return {'ok': True, 'credits': row['credits'], 'delta': 0}
+            if db.execute('SELECT 1 FROM ledger WHERE reference=?', (reference,)).fetchone():
+                raise HTTPException(409, '请使用新的配置标识')
+            db.execute('INSERT INTO credit_operations VALUES(?,?)', (reference, fingerprint))
+            result = accounts.wallet.set_balance(
+                db, user_id, body.target_credits, expiration(body.expires_at), reason,
+                actor['id'], request_ip(request), reference,
+            )
+        return {'ok': True, 'credits': result['balance'], 'delta': result['delta']}
+
+    @app.post('/accounts/admin/users/{user_id}/password')
+    def admin_reset_password(user_id: str, body: AdminPasswordReset, request: Request):
+        actor = admin(request)
+        encoded = password_hash(body.new_password)
+        with accounts.transaction() as db:
+            target = db.execute('SELECT id, username FROM users WHERE id=?', (user_id,)).fetchone()
+            if not target:
+                raise HTTPException(404, '账号不存在')
+            db.execute('UPDATE users SET password=? WHERE id=?', (encoded, user_id))
+            db.execute('DELETE FROM sessions WHERE user_id=?', (user_id,))
+            db.execute(
+                'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+                (actor['id'], user_id, 'password_reset', 0, '管理员重置登录密码', request_ip(request), time.time(), 0),
+            )
+        return {'ok': True, 'username': target['username']}
+
+    @app.get('/accounts/admin/users/{user_id}/jobs')
+    def admin_user_jobs(user_id: str, request: Request):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        found = accounts.rows(
+            'SELECT users.*,EXISTS(SELECT 1 FROM credit_internal WHERE name=users.normalized) AS internal '
+            'FROM users WHERE id=?',
+            (user_id,),
+        )
+        if not found:
+            raise HTTPException(404, '账号不存在')
+        rows = accounts.rows(
+            """SELECT j.*, u.username FROM jobs j JOIN users u ON u.id=j.user_id
+               WHERE j.user_id=?
+               ORDER BY CASE j.status
+                   WHEN 'running' THEN 0 WHEN 'submitting' THEN 1 WHEN 'preparing' THEN 2
+                   WHEN 'queued' THEN 3 WHEN 'frozen' THEN 4 WHEN 'review' THEN 5 ELSE 6 END,
+                   j.created_at DESC
+               LIMIT 100""",
+            (user_id,),
+        )
+        return {'user': accounts.public(found[0]), 'items': [accounts.admin_job_public(row) for row in rows]}
+
+    @app.get('/accounts/admin/jobs')
+    def admin_list_jobs(request: Request, user_id: str | None = None, status: str | None = None, limit: int = 100):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        where, params = [], []
+        if user_id:
+            where.append('j.user_id=?')
+            params.append(user_id)
+        if status:
+            where.append('j.status=?')
+            params.append(status)
+        sql = 'SELECT j.*, u.username FROM jobs j JOIN users u ON u.id=j.user_id'
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        sql += (
+            " ORDER BY CASE j.status WHEN 'running' THEN 0 WHEN 'submitting' THEN 1 WHEN 'preparing' THEN 2 "
+            "WHEN 'queued' THEN 3 WHEN 'frozen' THEN 4 WHEN 'review' THEN 5 ELSE 6 END, j.created_at DESC LIMIT ?"
+        )
+        params.append(max(1, min(limit, 200)))
+        return {'items': [accounts.admin_job_public(row) for row in accounts.rows(sql, params)]}
+
+    @app.post('/accounts/admin/jobs/{job_id}/freeze')
+    def admin_freeze_job(job_id: str, request: Request, body: AdminJobAction | None = None):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        reason = (body.reason.strip() if body and body.reason.strip() else '管理员已冻结')
+        now = time.time()
+        with accounts.transaction() as db:
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, '任务不存在')
+            if row['status'] == 'frozen':
+                return {'ok': True, 'status': 'frozen', 'mode': 'already_frozen'}
+            if row['status'] in ('queued', 'preparing'):
+                db.execute(
+                    "UPDATE jobs SET status='frozen',node_id=NULL,wait_reason=?,updated_at=? WHERE id=? AND status IN ('queued','preparing')",
+                    (reason, now, job_id),
+                )
+                db.execute(
+                    'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+                    (actor['id'], row['user_id'], 'job_freeze', 0, f'冻结任务 {job_id}: {reason}', request_ip(request), now, 0),
+                )
+                return {'ok': True, 'status': 'frozen', 'mode': 'frozen'}
+            if row['status'] in ('submitting', 'running'):
+                db.execute(
+                    'UPDATE jobs SET cancel_requested=coalesce(cancel_requested,?),wait_reason=?,updated_at=? WHERE id=?',
+                    (now, f'{reason}（运行中任务已标记冻结中止，完成后自动退款）', now, job_id),
+                )
+                db.execute(
+                    'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+                    (actor['id'], row['user_id'], 'job_freeze', 0, f'中止运行中任务 {job_id}: {reason}', request_ip(request), now, 0),
+                )
+                return {'ok': True, 'status': row['status'], 'mode': 'cancel_requested',
+                        'message': '任务已在GPU执行中，已标记管理员冻结中止，结束后将自动取消并退回积分'}
+            raise HTTPException(409, '仅可冻结排队中或执行中的任务')
+
+    @app.post('/accounts/admin/jobs/{job_id}/unfreeze')
+    def admin_unfreeze_job(job_id: str, request: Request):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        now = time.time()
+        with accounts.transaction() as db:
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, '任务不存在')
+            if row['status'] != 'frozen':
+                raise HTTPException(409, '该任务当前未处于冻结状态')
+            db.execute(
+                "UPDATE jobs SET status='queued',wait_reason=NULL,retry_after=0,updated_at=? WHERE id=? AND status='frozen'",
+                (now, job_id),
+            )
+            db.execute(
+                'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+                (actor['id'], row['user_id'], 'job_unfreeze', 0, f'解冻任务 {job_id}', request_ip(request), now, 0),
+            )
+        runtime.wake.set()
+        return {'ok': True, 'status': 'queued'}
+
+    @app.post('/accounts/admin/jobs/{job_id}/cancel')
+    def admin_cancel_job(job_id: str, request: Request):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        now = time.time()
+        with accounts.transaction() as db:
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, '任务不存在')
+            if row['status'] == 'cancelled':
+                return {'ok': True, 'released': True}
+            if row['status'] in ('queued', 'frozen', 'preparing'):
+                accounts.change(db, row['user_id'], row['cost'], 'refund', 'refund:' + job_id, '管理员取消任务，积分已退回', actor['id'])
+                db.execute("UPDATE jobs SET status='cancelled',node_id=NULL,wait_reason='管理员已取消',updated_at=? WHERE id=?", (now, job_id))
+                return {'ok': True, 'released': True}
+            if row['status'] in ('submitting', 'running'):
+                db.execute("UPDATE jobs SET cancel_requested=coalesce(cancel_requested,?),wait_reason='管理员正在取消',updated_at=? WHERE id=?", (now, now, job_id))
+                return {'ok': True, 'released': False}
+            raise HTTPException(409, '已结束的任务无法取消')
+
+    @app.post('/accounts/admin/users/{user_id}/jobs/freeze')
+    def admin_freeze_user_jobs(user_id: str, request: Request, body: AdminJobAction | None = None):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        reason = (body.reason.strip() if body and body.reason.strip() else '管理员已冻结该账号任务')
+        now = time.time()
+        with accounts.transaction() as db:
+            if not db.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
+                raise HTTPException(404, '账号不存在')
+            frozen = db.execute(
+                "UPDATE jobs SET status='frozen',node_id=NULL,wait_reason=?,updated_at=? WHERE user_id=? AND status IN ('queued','preparing')",
+                (reason, now, user_id),
+            ).rowcount
+            stopping = db.execute(
+                'UPDATE jobs SET cancel_requested=coalesce(cancel_requested,?),wait_reason=?,updated_at=? WHERE user_id=? AND status IN (\'submitting\',\'running\')',
+                (now, f'{reason}（运行中任务已标记冻结中止）', now, user_id),
+            ).rowcount
+            db.execute(
+                'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+                (actor['id'], user_id, 'job_freeze_all', 0, f'批量冻结任务（冻结 {frozen}，中止中 {stopping}）: {reason}', request_ip(request), now, 0),
+            )
+        return {'ok': True, 'frozen': frozen, 'stopping': stopping}
+
+    @app.post('/accounts/admin/users/{user_id}/jobs/unfreeze')
+    def admin_unfreeze_user_jobs(user_id: str, request: Request):
+        actor = user(request)
+        if actor['role'] not in GRANT_ROLES:
+            raise HTTPException(403, '需要管理员权限')
+        now = time.time()
+        with accounts.transaction() as db:
+            if not db.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
+                raise HTTPException(404, '账号不存在')
+            unfrozen = db.execute(
+                "UPDATE jobs SET status='queued',wait_reason=NULL,retry_after=0,updated_at=? WHERE user_id=? AND status='frozen'",
+                (now, user_id),
+            ).rowcount
+            db.execute(
+                'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+                (actor['id'], user_id, 'job_unfreeze_all', 0, f'批量解冻任务（解冻 {unfrozen}）', request_ip(request), now, 0),
+            )
+        if unfrozen:
+            runtime.wake.set()
+        return {'ok': True, 'unfrozen': unfrozen}
+
     @app.post('/accounts/admin/users/{user_id}/status')
     def status(user_id: str, body: StatusInput, request: Request):
         actor = admin(request)
@@ -766,7 +1046,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
                 raise HTTPException(404, '普通账号不存在')
             if body.status == 'disabled':
                 db.execute('DELETE FROM sessions WHERE user_id=?', (user_id,))
-                for job in db.execute("SELECT * FROM jobs WHERE user_id=? AND status='queued'", (user_id,)).fetchall():
+                for job in db.execute("SELECT * FROM jobs WHERE user_id=? AND status IN ('queued','frozen')", (user_id,)).fetchall():
                     accounts.change(db, user_id, job['cost'], 'refund', 'refund:' + job['id'], '账号停用，未开始任务取消')
                     db.execute("UPDATE jobs SET status='cancelled',updated_at=? WHERE id=?", (time.time(), job['id']))
         return {'ok': True}
@@ -949,7 +1229,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
             return {'appName':'LichTV','qqGroups':[],'pages':{'zealman-h3canvas':True},'defaultPage':'system-management'}
         if path == '/api/comfy/status':
             try:
-                result = runtime.upstream(path)
+                result = await asyncio.to_thread(runtime.upstream, path, None, 4)
                 return {'running': bool(result.get('running'))}
             except Exception:
                 return {'running': False}
@@ -992,7 +1272,7 @@ def install(app, root, panel, catalog=None, start_worker=True):
             return {'success':True,'task':None if not rows else {'id':job_id,'prompt_id':job_id,'status':rows[0]['status'],'progress':0}}
         if path=='/api/gpu/info':
             try:
-                raw=runtime.upstream(path)
+                raw = await asyncio.to_thread(runtime.upstream, path, None, 4)
                 return {key:raw.get(key) for key in ('gpuName','isRTX5090','gpuSeries','estimatedTime','hasGPU','detectFailed')}
             except Exception:return {'gpuName':'','hasGPU':False,'detectFailed':True}
         if path=='/api/comfy/proxy/system_stats':return {'devices':[]}

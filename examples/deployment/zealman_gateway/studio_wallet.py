@@ -193,6 +193,41 @@ class Wallet:
         db.execute('INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
                    (actor,target,'grant' if delta>0 else 'reclaim',delta,reason,ip,stamp,int(alert)))
 
+    def set_balance(self, db, target, target_credits, expiry, reason, actor, ip, reference):
+        self.expire(db, target, time.time())
+        current = db.execute('SELECT credits FROM users WHERE id=?', (target,)).fetchone()['credits']
+        delta = target_credits - current
+        if delta == 0:
+            return {'delta': 0, 'balance': current}
+        if delta > 0:
+            self.grant(db, target, delta, 'internal', reference, reason, expiry, actor)
+        else:
+            left = -delta
+            for lot in db.execute(
+                """SELECT reference,remaining FROM credit_lots
+                   WHERE user_id=? AND expired=0 AND remaining>0
+                   ORDER BY source='paid',expires_at IS NULL,expires_at,reference""",
+                (target,),
+            ).fetchall():
+                take = min(left, lot['remaining'])
+                db.execute('UPDATE credit_lots SET remaining=remaining-? WHERE reference=?', (take, lot['reference']))
+                left -= take
+                if not left:
+                    break
+            self.accounts.record_change(db, target, delta, 'admin_adjustment', reference, reason, actor)
+        stamp = time.time()
+        config = self.config()
+        daily = db.execute(
+            """SELECT coalesce(sum(delta),0) FROM credit_audit WHERE user_id=? AND delta>0 AND created_at>=?""",
+            (target, stamp - stamp % DAY),
+        ).fetchone()[0]
+        alert = delta > 0 and (delta >= config['large_grant'] or daily + delta >= config['daily_grant'])
+        db.execute(
+            'INSERT INTO credit_audit(actor,user_id,kind,delta,reason,ip,created_at,alert) VALUES(?,?,?,?,?,?,?,?)',
+            (actor, target, 'set_credits', delta, reason, ip, stamp, int(alert)),
+        )
+        return {'delta': delta, 'balance': target_credits}
+
 
 class CreditBatch(BaseModel):
     csv_text: str = Field(max_length=100_000)

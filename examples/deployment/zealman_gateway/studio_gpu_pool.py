@@ -85,7 +85,7 @@ class Fleet:
                 if name not in columns:
                     db.execute('ALTER TABLE jobs ADD COLUMN ' + name + ' ' + kind)
             # Existing in-flight jobs must stay on the original server.
-            db.execute("UPDATE jobs SET node_id='primary' WHERE node_id IS NULL AND status!='queued'")
+            db.execute("UPDATE jobs SET node_id='primary' WHERE node_id IS NULL AND status NOT IN ('queued','frozen')")
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS gpu_node_health(
                     node_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at REAL NOT NULL);
