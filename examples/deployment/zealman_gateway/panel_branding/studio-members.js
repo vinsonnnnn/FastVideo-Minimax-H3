@@ -183,15 +183,15 @@ export function createMembership({toast, modal, refresh, openView}) {
         <td><strong>${esc(u.username)}</strong><small>${esc(roleText)} · <code>${esc(String(u.id).slice(0,8))}</code></small></td>
         <td><small>${stamp(u.created_at)}</small></td>
         <td><strong>${fmt(u.credits)}</strong></td>
-        <td class="mb-pills">${pills.join(' ')}</td>
+        <td><div class="mb-pills">${pills.join(' ')}</div></td>
         <td><span class="mb-badge ${u.status==='active'?'mb-badge-done':'mb-badge-frozen'}">${u.status==='active'?'正常':'已停用'}</span></td>
-        <td class="mb-row-actions">
+        <td><div class="mb-row-actions">
           <button type="button" class="ws-button ws-primary" data-mb-credits="${esc(u.id)}">配置积分</button>
           <button type="button" class="ws-button" data-mb-user-jobs="${esc(u.id)}">管理任务${(stats.running+stats.queued+stats.frozen)?` (${stats.running+stats.queued+stats.frozen})`:''}</button>
           ${superuser ? `<button type="button" class="ws-button" data-mb-reset-pwd="${esc(u.id)}">改密码</button>` : ''}
           ${superuser && ['member','operations_admin','support'].includes(u.role) ? `<button type="button" class="ws-button" data-credit-staff="${esc(u.id)}">权限</button>` : ''}
           ${superuser && u.role === 'member' ? `<button type="button" class="ws-button" data-mb-user="${esc(u.id)}" data-status="${u.status==='active'?'disabled':'active'}">${u.status==='active'?'停用':'启用'}</button>` : ''}
-        </td>
+        </div></td>
       </tr>`;
     }).join('');
   }
@@ -220,7 +220,7 @@ export function createMembership({toast, modal, refresh, openView}) {
       <td>${esc(String(j.workflow||'').replace(/^API-/,''))}<small>${j.seconds?j.seconds+'秒 · ':''}${fmt(j.cost)} 积分${j.node_id?' · 节点 '+esc(j.node_id):''}</small></td>
       <td>${adminJobStatusBadge(j)}${j.wait_reason?`<small>${esc(j.wait_reason)}</small>`:''}${j.progress!=null?`<small>进度 ${Math.round(j.progress)}%</small>`:''}</td>
       <td><small>${stamp(j.created_at)}</small></td>
-      <td class="mb-row-actions">${adminJobActions(j)}</td>
+      <td><div class="mb-row-actions">${adminJobActions(j)}</div></td>
     </tr>`).join('')||'<tr><td colspan="5" class="mb-muted">当前全站无运行中、排队中或已冻结任务。</td></tr>'}</tbody></table></div>
     <div class="mb-admin-toolbar">
       <h2>注册成员总览（${fmt(data.users.length)} 人）</h2>
@@ -255,7 +255,7 @@ export function createMembership({toast, modal, refresh, openView}) {
       <td><strong>${esc(String(j.workflow||'').replace(/^API-/,''))}</strong><small><code>${esc(String(j.id).slice(0,10))}</code> · ${j.seconds?j.seconds+'秒 · ':''}${fmt(j.cost)} 积分</small></td>
       <td>${adminJobStatusBadge(j)}${j.wait_reason?`<small>${esc(j.wait_reason)}</small>`:''}${j.error?`<small class="mb-error">${esc(j.error)}</small>`:''}</td>
       <td><small>${stamp(j.created_at)}</small></td>
-      <td class="mb-row-actions">${adminJobActions(j, u.id)}</td>
+      <td><div class="mb-row-actions">${adminJobActions(j, u.id)}</div></td>
     </tr>`).join('')||'<tr><td colspan="4" class="mb-muted">该账号暂无历史或进行中任务。</td></tr>'}</tbody></table></div>`;
   }
   async function openUserJobsModal(userId, existingDialog = null) {

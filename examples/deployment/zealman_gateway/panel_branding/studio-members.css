@@ -24,8 +24,9 @@
 .mb-badge-frozen{background:#3b1f24;color:#f5b0b9;border:1px solid #7d3641}
 .mb-badge-done{background:#1e3127;color:#a9dfc0;border:1px solid #345643}
 .mb-badge-muted{background:#1d231f;color:#93a299;border:1px solid #313a34}
-.mb-pills{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.mb-row-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.mb-table-wrap th,.mb-table-wrap td{vertical-align:middle}
+.mb-pills{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
+.mb-row-actions{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
 .mb-btn-warn{border-color:#7d4248!important;color:#f6bcc3!important;background:#2b191c!important}
 .mb-btn-warn:hover{border-color:#c96772!important;background:#3a2025!important}
 .mb-presets{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0 14px;font-size:12px;color:#93a598}
