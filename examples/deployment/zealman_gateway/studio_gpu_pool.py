@@ -63,6 +63,8 @@ def atomic_json(path, data):
 
 
 ACTIVE_STATUSES = "('preparing','submitting','running','review')"
+AFFINITY_MAX_WAIT_SECONDS = 180
+AFFINITY_MAX_STREAK = 3
 QUEUE_ORDER = """SELECT j.* FROM jobs j JOIN users u ON u.id=j.user_id
     WHERE j.status='queued' AND j.retry_after<=? AND u.status='active'
     ORDER BY (SELECT max(e.created_at) FROM gpu_dispatch_events e JOIN jobs x ON x.id=e.job_id
@@ -75,6 +77,8 @@ class Fleet:
         self.config_path = self.accounts.root / 'gpu-nodes.json'
         self.config_lock = threading.RLock()
         self.node_locks = {}
+        self.last_workflow = {}
+        self.affinity_streak = {}
         self.process_lock = None
         self.user_concurrency = 1
         with self.accounts.transaction() as db:
@@ -577,6 +581,32 @@ class Fleet:
             if time.time() - failed_at >= node['poll_failure_seconds']:
                 self.runtime.review(job['id'], '来源节点持续离线，需核对GPU任务；积分暂保留，不会重复派发')
 
+    def order_for_node(self, node_id, queued, now=None):
+        if len(queued) <= 1:
+            return queued
+        last_wf = self.last_workflow.get(node_id)
+        if not last_wf:
+            rows = self.accounts.rows(
+                """SELECT j.workflow FROM gpu_dispatch_events e JOIN jobs j ON j.id=e.job_id
+                   WHERE e.node_id=? AND e.event='claimed' ORDER BY e.id DESC LIMIT 1""",
+                (node_id,),
+            )
+            last_wf = rows[0]['workflow'] if rows else None
+            if last_wf:
+                self.last_workflow[node_id] = last_wf
+        if not last_wf:
+            return queued
+        stamp = time.time() if now is None else now
+        if stamp - queued[0]['created_at'] >= AFFINITY_MAX_WAIT_SECONDS:
+            return queued
+        if self.affinity_streak.get(node_id, 0) >= AFFINITY_MAX_STREAK:
+            return queued
+        same = [job for job in queued if job['workflow'] == last_wf]
+        if not same or len(same) == len(queued):
+            return queued
+        other = [job for job in queued if job['workflow'] != last_wf]
+        return same + other
+
     def step(self, identifier):
         lock = self.node_locks.setdefault(identifier, threading.Lock())
         if not lock.acquire(blocking=False):
@@ -592,8 +622,9 @@ class Fleet:
             capacity = node['max_concurrency'] - max(len(self.active(identifier)), health.get('remote_load', 0))
             if capacity <= 0:
                 return
-            # Per-user round robin prevents one bulk batch starving other users.
-            queued = self.accounts.rows(QUEUE_ORDER, (time.time(),))
+            # Per-user round robin with bounded workflow affinity maximizes warm-cache hits without starvation.
+            now = time.time()
+            queued = self.order_for_node(identifier, self.accounts.rows(QUEUE_ORDER, (now,)), now=now)
             for job in queued:
                 if capacity <= 0:
                     break
@@ -602,6 +633,9 @@ class Fleet:
                 if hasattr(self.runtime, 'director') and not self.runtime.director.ready(job):
                     continue
                 if self.claim(node, job):
+                    prev_wf = self.last_workflow.get(identifier)
+                    self.affinity_streak[identifier] = self.affinity_streak.get(identifier, 0) + 1 if job['workflow'] == prev_wf else 1
+                    self.last_workflow[identifier] = job['workflow']
                     self.dispatch(node, job)
                     capacity -= 1
         finally:
