@@ -286,11 +286,33 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
    });return;
   }
   if(name==='generate-assets'){
-   if(state.busy)return;if(!state.selected.size||state.selected.size>20)throw Error('每批请选择1–20项资产');state.busy=true;refresh();
-   const selection={project_id:state.projectId,asset_keys:[...state.selected],workflow_id:state.workflow,aspect_ratio:state.ratio,megapixels:state.megapixels,...(view?{view}:{})};
-   const fingerprint=JSON.stringify([selection,state.assets]);
+   if(state.busy)return;
+   const keys=[...state.selected].filter(k=>state.assets.some(a=>a.key===k));
+   if(!keys.length)throw Error('请先勾选至少 1 项资产');
+   state.busy=true;refresh();
+   const baseSelection={project_id:state.projectId,asset_keys:keys,workflow_id:state.workflow,aspect_ratio:state.ratio,megapixels:state.megapixels,...(view?{view}:{})};
+   const fingerprint=JSON.stringify([baseSelection,state.assets.map(a=>[a.key,a.name,a.description,a.prompt,a.reference_ids])]);
    if(state.assetSubmission?.fingerprint!==fingerprint)state.assetSubmission={fingerprint,key:requestId()};
-   try{await saveAssets();await request('/studio-api/production/asset-jobs',send({...selection,idempotency_key:state.assetSubmission.key}));state.assetSubmission=null;state.selected.clear();toast('资产图任务已入队，成功后自动关联分镜');await load();}finally{state.busy=false;refresh();}return;
+   let submitted=0;
+   try{
+    if(state.dirty)await saveAssets();
+    for(let offset=0;offset<keys.length;offset+=20){
+     const chunk=keys.slice(offset,offset+20);
+     const idem=offset===0?state.assetSubmission.key:`${state.assetSubmission.key}:b${offset/20}`;
+     await request('/studio-api/production/asset-jobs',send({...baseSelection,asset_keys:chunk,idempotency_key:idem}));
+     for(const k of chunk)state.selected.delete(k);
+     submitted+=chunk.length;
+    }
+    state.assetSubmission=null;
+    toast(`已提交 ${submitted} 项资产图任务入队，成功后自动关联分镜`);
+    await load().catch(error=>toast('任务已入队，刷新列表失败：'+error.message,true));
+   }catch(error){
+    if(submitted>0){
+     toast(`已提交 ${submitted} 项，剩余 ${keys.length-submitted} 项暂未提交：${error.message}`,true);
+     await load().catch(()=>{});
+    }else throw error;
+   }finally{state.busy=false;refresh();}
+   return;
   }
   if(name==='plan-shots'){
    if(!modelReady('storyboard'))return;if(!state.assets.length)throw Error('请先建立资产清单');if(state.dirty)await saveShots();
