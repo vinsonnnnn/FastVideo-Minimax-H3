@@ -106,10 +106,10 @@ class StoryboardPreset(StoryboardSettings):
         instructions=self.custom_skill.strip()
         if not name or not instructions:
             raise HTTPException(422,'请填写方案名称和自定义分镜 Skill')
-        if self.total_seconds and self.total_seconds > self.shot_count*(self.seconds if self.mode=='time' else 15):
-            raise HTTPException(422,'全段总时长超过当前镜头数量和时长上限')
-        return self.model_dump(include={'mode','shot_count','seconds','total_seconds'}) | {
-            'name':name,'custom_skill':instructions}
+        max_total=self.shot_count*(self.seconds if self.mode=='time' else 15)
+        total_seconds=min(self.total_seconds,max_total) if self.total_seconds else None
+        return self.model_dump(include={'mode','shot_count','seconds'}) | {
+            'total_seconds':total_seconds,'name':name,'custom_skill':instructions}
 
 
 class ShotSpec(BaseModel):
@@ -231,9 +231,6 @@ class Story:
             except HTTPException as error:
                 if error.status_code != 404 or choice.provider_id or override:
                     raise HTTPException(422, '本环节所选模型不可用，请检查模型配置') from error
-        if provider is None and hasattr(self.runtime, 'operations'):
-            provider = self.runtime.operations.model()
-            model = None
         if not provider:
             raise HTTPException(400, '请在文本模型设置中配置API并设为默认')
         if not model or provider.get('shared') and not choice.model and model not in provider['models']:

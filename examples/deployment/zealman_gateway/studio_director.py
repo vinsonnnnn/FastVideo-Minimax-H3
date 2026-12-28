@@ -248,7 +248,13 @@ class Director:
         from studio_story import ShotSpec,completion_text
         project=self.canvas.project(account['id'],body.project_id)
         script=self.canvas.script(account['id'],project.get('script_id'))
-        if len(script['text'])>30000:raise HTTPException(400,'每批导演分镜限3万字，请按集拆分')
+        adjustments=[]
+        script_text=script['text']
+        if len(script_text)>30000:
+            cut=script_text.rfind('\n', 20000, 30000)
+            limit=cut if cut>0 else 30000
+            adjustments.append(f'剧本共 {len(script_text)} 字，已自动截取前 {limit} 字拆镜')
+            script_text=script_text[:limit]
         if not project.get('production_assets'):raise HTTPException(422,'请先建立资产清单')
         provider,model=self.app.state.story.model(body, stage='storyboard')
         source=self.describe_source(account['id'],project['id'],project,script)
@@ -267,39 +273,90 @@ class Director:
             bound=settings['seconds'] if settings['mode']=='time' else 15
             if settings['total_seconds'] and settings['total_seconds']>settings['shot_count']*bound:
                 settings['total_seconds']=None
+        # Auto-normalize out-of-range or inconsistent parameters instead of rejecting with 422
+        raw_count=int(settings.get('shot_count') or 12)
+        shot_count=max(1,min(20,raw_count))
+        if shot_count!=raw_count:
+            adjustments.append(f'镜头数上限已从 {raw_count} 自动修正为 {shot_count}')
+        raw_sec=int(settings.get('seconds') or 5)
+        seconds=max(1,min(15,raw_sec))
+        if seconds!=raw_sec:
+            adjustments.append(f'单镜参考/上限时长已从 {raw_sec} 秒自动修正为 {seconds} 秒')
+        mode=settings.get('mode') if settings.get('mode') in ('semantic','sentence','time','count') else 'semantic'
+        max_seconds=seconds if mode=='time' else 15
+        total_seconds=settings.get('total_seconds')
+        if total_seconds is not None:
+            raw_total=int(total_seconds)
+            total_seconds=max(1,min(300,raw_total))
+            if total_seconds!=raw_total:
+                adjustments.append(f'全段总时长已从 {raw_total} 秒自动修正为 {total_seconds} 秒')
+            upper=shot_count*max_seconds
+            if total_seconds>upper:
+                adjustments.append(f'全段总时长 {total_seconds} 秒超出 {shot_count} 镜×{max_seconds} 秒上限，已自动调整为 {upper} 秒')
+                total_seconds=upper
+            elif mode=='count' and total_seconds<shot_count:
+                adjustments.append(f'全段总时长 {total_seconds} 秒小于目标镜头数 {shot_count}，已自动调整为 {shot_count} 秒')
+                total_seconds=shot_count
+        settings={'mode':mode,'shot_count':shot_count,'seconds':seconds,'total_seconds':total_seconds}
         body=body.model_copy(update=settings | {'custom_skill':body.custom_skill if 'custom_skill' in body.model_fields_set
                                                else preset_settings.get('custom_skill','')})
         fields=('key','kind','name','description','aliases','prompt')
-        material={'script':script['text'],'script_plan':{key:source['script'][key] for key in
+        base_material={'script':script_text,'script_plan':{key:source['script'][key] for key in
                     ('source_range','episodes','episode_seconds','target_seconds')},
                   'assets':[{'alias':name,**{key:item[key] for key in fields if key in item},
                              'has_reference_image':bool(item.get('image_ids'))} for name,item in aliases(project).items()],
-                  'visual_style':source['style']['prompt'],'storyboard_settings':settings,
-                  'max_cards':body.shot_count,'target_seconds_per_card':body.seconds}
-        instructions = {
-            'semantic':'按语义、场景切换、关键动作和说话轮次拆镜。合并同场景的连续叙述，不按句强制切镜。',
-            'sentence':'按句切镜，当连续句构成同一动作或超过镜头上限时合并并保留原意。',
-            'time':f'优先遵守单镜时长上限 {body.seconds} 秒，较长台词拆成连续镜头。',
-            'count':f'尽量输出 {body.shot_count} 个镜头，使主要动作和对话节奏清晰。',
-        }
-        timing = instructions[body.mode]+(f' 镜头平均目标 {body.seconds} 秒，动作为主的短一些，情绪和对话留有反应时间。'
-            ' 卡片行另给一个简短的 duration_reason 字符串，说明该镜头时长如何匹配动作、对白或停顿。')
-        if body.total_seconds:
-            timing += f' 所有镜头加起来必须恰好 {body.total_seconds} 秒。'
-            if body.total_seconds > body.shot_count*(body.seconds if body.mode=='time' else 15):
-                raise HTTPException(422,'总时长与镜头数或单镜上限不匹配')
-        if body.custom_skill.strip():timing+='\n自定义 Skill 补充要求（沿用 H3 六段与 JSONL 规范）：'+body.custom_skill.strip()
-        response=self.app.state.story.services['remote_json'](provider,'/chat/completions',{'model':model,'messages':[
-            {'role':'system','content':director_prompt(style_for(project))+'\n剧本与资产清单为当前项目的事实来源。使用已登记的人物、场景和道具及其设定，保留身份、服装、空间结构、事件顺序与对白。不重写资产设定，不假称看过参考图。当前分镜参数优先于剧本预估。\n节奏要求：'+timing}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
-        rows,shots=parse_jsonl(completion_text(response),project,body.shot_count)
-        max_seconds=body.seconds if body.mode=='time' else 15
-        if body.mode=='time' or body.total_seconds:
+                  'visual_style':source['style']['prompt']}
+        orig_shot_count=body.shot_count
+        cur_shot_count=body.shot_count
+        cur_total=body.total_seconds
+        rows=shots=None
+        for attempt in range(3):
+            cur_settings={'mode':body.mode,'shot_count':cur_shot_count,'seconds':body.seconds,'total_seconds':cur_total}
+            material={**base_material,'storyboard_settings':cur_settings,
+                      'max_cards':cur_shot_count,'target_seconds_per_card':body.seconds}
+            instructions = {
+                'semantic':'按语义、场景切换、关键动作和说话轮次拆镜。合并同场景的连续叙述，不按句强制切镜。',
+                'sentence':'按句切镜，当连续句构成同一动作或超过镜头上限时合并并保留原意。',
+                'time':f'优先遵守单镜时长上限 {body.seconds} 秒，较长台词拆成连续镜头。',
+                'count':f'尽量输出 {cur_shot_count} 个镜头，使主要动作和对话节奏清晰。',
+            }
+            timing = instructions[body.mode]+(f' 镜头平均目标 {body.seconds} 秒，动作为主的短一些，情绪和对话留有反应时间。'
+                ' 卡片行另给一个简短的 duration_reason 字符串，说明该镜头时长如何匹配动作、对白或停顿。')
+            if cur_total:
+                timing += f' 所有镜头加起来必须恰好 {cur_total} 秒。'
+            if attempt>0:
+                timing += ' 请保持每镜描述精炼紧凑，严格控制在单次输出长度内避免截断。'
+            if body.custom_skill.strip():timing+='\n自定义 Skill 补充要求（沿用 H3 六段与 JSONL 规范）：'+body.custom_skill.strip()
+            response=self.app.state.story.services['remote_json'](provider,'/chat/completions',{'model':model,'messages':[
+                {'role':'system','content':director_prompt(style_for(project))+'\n剧本与资产清单为当前项目的事实来源。使用已登记的人物、场景和道具及其设定，保留身份、服装、空间结构、事件顺序与对白。不重写资产设定，不假称看过参考图。当前分镜参数优先于剧本预估。\n节奏要求：'+timing}, {'role':'user','content':json.dumps(material,ensure_ascii=False)}],'stream':False})
+            try:
+                rows,shots=parse_jsonl(completion_text(response),project,cur_shot_count)
+                break
+            except HTTPException as exc:
+                if exc.status_code==502 and '截断' in str(exc.detail) and attempt<2 and cur_shot_count>4:
+                    cur_shot_count=max(4,cur_shot_count//2)
+                    if cur_total and cur_total>cur_shot_count*max_seconds:
+                        cur_total=None
+                    continue
+                if exc.status_code==502 and '截断' in str(exc.detail):
+                    raise HTTPException(502,f'模型输出仍被截断（已自动尝试降至 {cur_shot_count} 镜），原分镜已保留；请缩短单次剧本篇幅或更换输出上限更高的文本模型后重试') from None
+                raise
+        if cur_shot_count!=orig_shot_count:
+            adjustments.append(f'模型输出触及长度上限，已自动将镜头数从 {orig_shot_count} 调整为 {cur_shot_count} 并重新拆镜成功')
+            if body.total_seconds and cur_total is None:
+                adjustments.append('为避免再次超长截断，本次已自动放开全段总时长限制')
+        settings={'mode':body.mode,'shot_count':cur_shot_count,'seconds':body.seconds,'total_seconds':cur_total}
+        if body.mode=='time' or cur_total:
             durations=[min(shot['seconds'], max_seconds) for shot in shots]
-            if body.total_seconds:
-                if not len(shots)<=body.total_seconds<=len(shots)*max_seconds:
-                    raise HTTPException(502,'模型返回的镜头数无法适配本次总时长，请调整镜头上限后重试')
-                while sum(durations)!=body.total_seconds:
-                    direction=1 if sum(durations)<body.total_seconds else -1
+            if cur_total:
+                min_possible,max_possible=len(shots),len(shots)*max_seconds
+                if cur_total<min_possible or cur_total>max_possible:
+                    aligned=max(min_possible,min(cur_total,max_possible))
+                    adjustments.append(f'实际生成 {len(shots)} 个镜头，全段总时长已从 {cur_total} 秒自动对齐为 {aligned} 秒')
+                    cur_total=aligned
+                    settings['total_seconds']=cur_total
+                while sum(durations)!=cur_total:
+                    direction=1 if sum(durations)<cur_total else -1
                     target=next(i for i in sorted(range(len(shots)),key=lambda i:direction*durations[i])
                                 if 1<=durations[i]+direction<=max_seconds)
                     durations[target]+=direction
@@ -308,7 +365,7 @@ class Director:
         for shot in shots:
             pacing=shot['duration_reason'] or '按对白、动作和情绪节奏给出的建议时长'
             if body.mode=='time':pacing+=f'（单镜上限 {max_seconds} 秒）'
-            if body.total_seconds:pacing+=f'，已对齐全段 {body.total_seconds} 秒'
+            if cur_total:pacing+=f'，已对齐全段 {cur_total} 秒'
             shot['duration_reason']=pacing
         def stamp(current):
             current_script=self.canvas.script(account['id'],current.get('script_id'))
@@ -322,7 +379,7 @@ class Director:
                            {'preset':preset,'custom_skill_used':bool(body.custom_skill.strip())})
         result=self.app.state.story.save_shots(account['id'],project['id'],[ShotSpec(**shot) for shot in shots],
                                                new_plan=True,before_save=stamp)
-        return {'project':result}
+        return {'project':result,'adjustments':adjustments}
 
     def update_continuity(self, user_id, project, index, body):
         nodes = project['nodes']

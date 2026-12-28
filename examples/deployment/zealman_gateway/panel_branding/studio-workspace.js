@@ -60,7 +60,11 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   const promptLimit=()=>state.imageMode==='api'?10000:20000;
   async function load() {
     const data=await request('/library');
+    const previousImage=JSON.stringify(state.defaults?.image);
     Object.assign(state,data);
+    if(previousImage!==JSON.stringify(data.defaults.image)){
+      state.workflow=null;state.providerId='';state.model='';state.imageMode='local';
+    }
     state.workflows=(await request('/production/image-workflows')).items;
     if(!state.workflows.some(w=>w.id===state.workflow?.id))state.workflow=null;
     if(!state.workflow){const selected=state.defaults.image;state.workflow=state.workflows.find(w=>selected?.provider_id==='comfyui'&&w.id===selected.model)||state.workflows.find(w=>w.id.startsWith('API-B18'))||state.workflows[0]||null;if(selected&&selected.provider_id!=='comfyui'){state.imageMode='api';state.providerId=selected.provider_id;state.model=selected.model;}}
@@ -278,10 +282,47 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
     const selected=state.stage_models?.script||state.defaults.text;if(!selected){modelDialog('text');toast('请配置文本模型并设为默认，再用 Skill 改编',true);return;}
     const length=state.novel.text.length;
     const styles=await styleChoices();
-    modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。</p>${styles}<label class="ws-label">自定义编剧 Skill（可选）<textarea name="custom_skill" maxlength="3000" rows="3"></textarea></label><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
-      const start=Number(form.elements.start.value)-1,end=Number(form.elements.end.value);if(end<=start||end-start>30000)throw Error('每批请选择1–30000字原文');
-      const result=await request('/adapt',json('POST',{novel_id:state.novel.id,provider_id:selected.provider_id,model:selected.model,skill_id:'family-drama-expressive-script',style_id:form.elements.style_id.value||null,custom_skill:form.elements.custom_skill.value,source_start:start,source_end:end,episodes:Number(form.elements.episodes.value),episode_seconds:Number(form.elements.seconds.value),instructions:form.elements.instructions.value}));state.script=result;await load();go('scripts');toast('剧本已生成并关联原著，可继续建立资产图');
+    const dialog=modal('Skill · 小说生成剧本',`<p class="ws-skill-badge">家庭短剧 · 表情渐变与台词语气</p><p class="ws-helper">已读取Skill原文与表演参考。保留人物关系与剧情因果，强调倾听反应、自然语气与情绪连续性。使用模型：${esc(selected.model)}。参数超限时会自动修正并提醒，输出截断时自动缩减集数/原文重试。</p>${styles}<label class="ws-label">自定义编剧 Skill（可选）<textarea name="custom_skill" maxlength="3000" rows="3"></textarea></label><div class="ws-inline-fields"><label class="ws-label">原文起始字（含）<input name="start" type="number" min="1" max="${length}" value="1" required></label><label class="ws-label">原文结束字（含）<input name="end" type="number" min="1" max="${length}" value="${Math.min(30000,length)}" required></label></div><p class="ws-helper">全文 ${count(length)} 字；每批最多3万字，长篇可按章节或范围分批改编。</p><div class="ws-inline-fields"><label class="ws-label">本批集数<input name="episodes" type="number" min="1" max="10" value="1" required></label><label class="ws-label">每集目标秒数<input name="seconds" type="number" min="15" max="300" value="90" required></label></div><p class="ws-helper" data-adapt-notice hidden></p><label class="ws-label">改编要求<textarea name="instructions" rows="3" maxlength="4000" placeholder="例如保留原剧情，强化母亲强撑后的失望与儿子的倾听反应"></textarea></label><footer><button type="submit" class="ws-button ws-primary">调用文本模型生成剧本</button></footer>`,async form=>{
+      const {values,notes}=normalizeAdapt(true);
+      if(notes.length)toast('已自动修正参数：'+notes.join('；'));
+      const result=await request('/adapt',json('POST',{novel_id:state.novel.id,provider_id:selected.provider_id,model:selected.model,skill_id:'family-drama-expressive-script',style_id:form.elements.style_id.value||null,custom_skill:form.elements.custom_skill.value,source_start:values.start-1,source_end:values.end,episodes:values.episodes,episode_seconds:values.seconds,instructions:form.elements.instructions.value}));
+      state.script=result;await load();go('scripts');
+      const allNotes=[...notes,...(result.adjustments||[])];
+      toast(allNotes.length?'剧本已生成（'+allNotes.join('；')+'）':'剧本已生成并关联原著，可继续建立资产图');
     });
+    const form=dialog.querySelector('form'),fields=form.elements,noticeEl=form.querySelector('[data-adapt-notice]');
+    form.noValidate=true;
+    const clampInt=(raw,min,max,fallback)=>{const n=Math.round(Number(raw));return Number.isFinite(n)?Math.max(min,Math.min(max,n)):fallback;};
+    const normalizeAdapt=(writeBack=true)=>{
+      const notes=[];
+      const rawStart=String(fields.start.value??'').trim();
+      const start=clampInt(rawStart,1,Math.max(1,length),1);
+      if(String(start)!==rawStart)notes.push(`原文起始字已修正为 ${start}`);
+      const rawEnd=String(fields.end.value??'').trim();
+      let end=clampInt(rawEnd,start,Math.max(start,length),Math.min(length,start+29999));
+      if(end-start+1>30000){
+        end=Math.min(length,start+29999);
+        notes.push(`单次原文上限 30,000 字，结束字已自动调整为 ${end}`);
+      }else if(String(end)!==rawEnd){
+        notes.push(`原文结束字已修正为 ${end}`);
+      }
+      const rawEp=String(fields.episodes.value??'').trim();
+      const episodes=clampInt(rawEp,1,10,1);
+      if(String(episodes)!==rawEp)notes.push(`本批集数已修正为 ${episodes}（允许 1–10）`);
+      const rawSec=String(fields.seconds.value??'').trim();
+      const seconds=clampInt(rawSec,15,300,90);
+      if(String(seconds)!==rawSec)notes.push(`每集目标秒数已修正为 ${seconds} 秒（允许 15–300 秒）`);
+      if(writeBack){
+        fields.start.value=String(start);fields.end.value=String(end);
+        fields.episodes.value=String(episodes);fields.seconds.value=String(seconds);
+      }
+      if(noticeEl){
+        noticeEl.hidden=!notes.length;
+        noticeEl.textContent=notes.length?'已自动修正参数：'+notes.join('；'):'';
+      }
+      return {values:{start,end,episodes,seconds},notes};
+    };
+    ['start','end','episodes','seconds'].forEach(name=>fields[name]?.addEventListener('change',()=>normalizeAdapt(true)));
   }
   async function saveScript(){
     if(!state.script)return;
@@ -322,7 +363,7 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
       const providers=state.providers.filter(p=>p.kind===kind);
       const provider=providers.find(p=>p.id===group);
       const models=group==='comfyui'?state.workflows.map(w=>({id:w.id,label:w.name||w.id})):provider?.models.map(m=>({id:m,label:m}))||[];
-      container.innerHTML=`<p class="ws-helper">选择本机工作流，或配置外部API分组。模型列表由对应服务提供。</p><div class="ws-model-layout"><nav class="ws-model-groups">${kind==='image'?`<button type="button" data-group="comfyui" class="${group==='comfyui'?'selected':''}">${icon('layers')}本机ComfyUI <small>${state.workflows.length}个工作流</small></button>`:''}${providers.map(p=>`<button type="button" data-group="${p.id}" class="${group===p.id?'selected':''}">${icon('cloud')}${esc(p.name)}<small>${p.models.length}个模型 · ${p.configured?'已存密钥':'未存密钥'}</small></button>`).join('')}<button type="button" data-add-provider>${icon('plus')}添加API分组</button></nav><div class="ws-model-options"><div class="ws-model-search"><input placeholder="搜索模型名称…" aria-label="搜索模型">${provider&&!provider.shared?'<button type="button" data-refresh-models>拉取模型</button>':''}</div><div class="ws-model-list">${models.map(m=>`<button type="button" data-model="${esc(m.id)}" class="${m.id===choice?'selected':''}"><span>${icon(group==='comfyui'?'layers':'cloud')}</span><strong>${esc(m.label)}</strong><small>${group==='comfyui'?'本机工作流 · 占用5090':deepseekModels[m.id]||'外部 API · 以供应商计费为准'}</small>${m.id===choice?icon('check'):''}</button>`).join('')||'<div class="ws-list-empty">这个分组没有模型。请添加模型ID或点击拉取模型。</div>'}</div>${provider&&!provider.shared?'<button type="button" class="ws-remove-provider" data-remove-provider>删除这个API分组</button>':''}</div></div><button type="button" class="ws-button ws-primary ws-model-confirm" data-confirm-model ${!choice?'disabled':''}>设为默认分组和模型</button>`;
+      container.innerHTML=`<p class="ws-helper">共享文本模型仅在主动选择后使用。<button type="button" class="ws-button" data-cx-config="${kind}">系统与接口设置 · 用量与备用线路</button></p><div class="ws-model-layout"><nav class="ws-model-groups">${kind==='image'?`<button type="button" data-group="comfyui" class="${group==='comfyui'?'selected':''}">${icon('layers')}本机ComfyUI <small>${state.workflows.length}个工作流</small></button>`:''}${providers.map(p=>`<button type="button" data-group="${p.id}" class="${group===p.id?'selected':''}">${icon('cloud')}${esc(p.name)}<small>${p.models.length}个模型 · ${p.configured?'已存密钥':'未存密钥'}</small></button>`).join('')}<button type="button" data-add-provider>${icon('plus')}添加API分组</button></nav><div class="ws-model-options"><div class="ws-model-search"><input placeholder="搜索模型名称…" aria-label="搜索模型">${provider&&!provider.shared?'<button type="button" data-refresh-models>拉取模型</button>':''}</div><div class="ws-model-list">${models.map(m=>`<button type="button" data-model="${esc(m.id)}" class="${m.id===choice?'selected':''}"><span>${icon(group==='comfyui'?'layers':'cloud')}</span><strong>${esc(m.label)}</strong><small>${group==='comfyui'?'本机工作流 · 占用5090':deepseekModels[m.id]||'外部 API · 以供应商计费为准'}</small>${m.id===choice?icon('check'):''}</button>`).join('')||'<div class="ws-list-empty">这个分组没有模型。请添加模型ID或点击拉取模型。</div>'}</div>${provider&&!provider.shared?'<button type="button" class="ws-remove-provider" data-remove-provider>删除这个API分组</button>':''}</div></div><button type="button" class="ws-button ws-primary ws-model-confirm" data-confirm-model ${!choice?'disabled':''}>设为默认分组和模型</button>`;
       container.querySelectorAll('[data-group]').forEach(button=>button.onclick=()=>{group=button.dataset.group;choice='';paint();});
       container.querySelectorAll('[data-model]').forEach(button=>button.onclick=()=>{choice=button.dataset.model;paint();});
       container.querySelector('.ws-model-search input').oninput=event=>container.querySelectorAll('[data-model]').forEach(button=>button.hidden=!button.textContent.toLowerCase().includes(event.target.value.toLowerCase()));
@@ -587,6 +628,9 @@ export function createStudioWorkspace({icon, toast, modal, refresh, go, openCanv
   document.addEventListener('dragover',event=>{if(event.target.closest('[data-ws-drop]'))event.preventDefault();});
   document.addEventListener('drop',event=>{if(event.target.closest('[data-ws-drop="novel"]')){event.preventDefault();importFiles('novel',event.dataTransfer.files).catch(error=>toast(error.message));}});
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'&&state.view==='scripts'){event.preventDefault();saveScript().catch(error=>toast(error.message));}});
+  window.addEventListener('lichtv:routes-changed',()=>{
+    load().catch(error=>toast(error.message));
+  });
   window.lichtvOpenImageRecord=id=>taskBoard.open(id);
   return {render,load,refreshSkills:()=>{if(state.view==='images')refresh();},continueNovel,currentScriptId:()=>state.script?.id,currentNovelId:()=>state.novel?.id,saveScript,modelDialog,async openScript(id){await load();state.script={...state.scripts.find(s=>s.id===id)};if(!state.script.id)throw Error('剧本不存在');go('scripts');},async exportProject(projectId){const data=projectId?await request('/production/projects/'+projectId+'/videos'):{items:[],project:{title:'LichTV短剧'}};state.exportProjectId=projectId||'';state.exportProjectTitle=projectId?data.project.title:'';state.draftTitle=data.project.title;state.manualVideos=[];state.videos=data.items;state.selectedVideos=data.items.slice(0,12).map(v=>v.url);state.draft=null;go('export');if(data.items.length>12)toast('已按分镜顺序预选前12段，其余可分批导出');},enter(view){state.view=view;clearInterval(imageTimer);if(view==='images'){
       Promise.all([loadImageStyles(),request('/prompt-skills').then(data=>{window.lichtvPromptPresets=data.items;})])

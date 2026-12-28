@@ -336,12 +336,13 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
     <p class="ws-helper">${esc(source.style.name)} · ${source.assets.count} 项资产，${source.assets.illustrated} 项有参考图 · ${esc(sourceNote)}</p>
     ${source.last_plan?.preset?.name?`<p class="ws-helper">上次使用方案：${esc(source.last_plan.preset.name)}</p>`:''}
     ${source.script.target_seconds?`<p class="ws-helper">编剧阶段预计 ${source.script.target_seconds} 秒${source.script.target_seconds>300?'，请拆批设置时间':''}。</p>`:''}
-    </div><p class="ws-helper">继续使用本项目的剧本、人物、场景和道具设定。重新生成保留最近 3 版。</p>
+    </div><p class="ws-helper">继续使用本项目的剧本、人物、场景和道具设定。参数超出范围或冲突时会自动修正为合规值并提醒；若输出超长将自动缩减镜头数重试。</p>
     <label class="ws-label">拆分方式 / 已存方案<select name="mode"><optgroup label="内置拆分方式">${modes}</optgroup><optgroup label="我的分镜 Skill 方案"></optgroup></select></label>
     <label class="ws-label" data-preset-base hidden>方案的拆分方式<select name="base_mode">${modes}</select></label>
     <label class="ws-label">镜头数上限／目标<input name="count" type="number" min="1" max="20" value="${settings.shot_count}" required></label>
     <label class="ws-label">平均镜头时长／单镜上限（秒）<input name="seconds" type="number" min="1" max="15" value="${settings.seconds}" required></label>
     <label class="ws-label">全段总时长（秒，可留空）<input name="total" type="number" min="1" max="300" value="${settings.total_seconds??''}"></label>
+    <p class="ws-helper" data-plan-notice hidden></p>
     <label class="ws-label">自定义分镜 Skill（可选）<textarea name="custom_skill" maxlength="3000" rows="3"></textarea></label>
     <label class="ws-label">方案名称<input name="preset_name" maxlength="64" placeholder="仅保存方案时填写"></label>
     <div class="pd-actions"><button class="ws-button" type="button" data-preset-action="create">另存为方案</button>
@@ -349,16 +350,65 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
       <button class="ws-button" type="button" data-preset-action="delete" disabled>删除方案</button></div>
     <footer><button type="submit" class="ws-button ws-primary">生成分镜正文</button></footer>`,async ()=>{
       if(state.projectId!==projectId)throw Error('当前项目已切换，请重新打开分镜设置');
-      await request('/studio-api/production/storyboard',send({project_id:projectId,skill_id:'h3-storyboard-director',
-       ...readPlan(),preset_id:active()?.id||null}));
-      await load();toast('六段式分镜已生成，项目节奏和来源已登记');
+      const {plan,notes}=normalizePlan(true);
+      if(notes.length)toast('已自动修正参数：'+notes.join('；'));
+      const submitBtn=form.querySelector('[type="submit"]'),origLabel=submitBtn?.textContent;
+      if(submitBtn)submitBtn.textContent='正在拆镜…';
+      try{
+       const res=await request('/studio-api/production/storyboard',send({project_id:projectId,skill_id:'h3-storyboard-director',
+        ...plan,preset_id:active()?.id||null}));
+       await load();
+       const allNotes=[...notes,...(res.adjustments||[])];
+       toast(allNotes.length?'六段式分镜已生成（'+allNotes.join('；')+'）':'六段式分镜已生成，项目节奏和来源已登记');
+      }finally{if(submitBtn&&origLabel)submitBtn.textContent=origLabel;}
     });
   const form=dialog.querySelector('form'),fields=form.elements;
+  form.noValidate=true;
+  const noticeEl=form.querySelector('[data-plan-notice]');
   const actions=[...form.querySelectorAll('[data-preset-action]')];
   const active=()=>presets.find(item=>'preset:'+item.id===fields.mode.value);
-  const readPlan=()=>({mode:active()?fields.base_mode.value:fields.mode.value,
-    shot_count:Number(fields.count.value),seconds:Number(fields.seconds.value),
-    total_seconds:Number(fields.total.value)||null,custom_skill:fields.custom_skill.value});
+  const clampInt=(raw,min,max,fallback)=>{const n=Math.round(Number(raw));return Number.isFinite(n)?Math.max(min,Math.min(max,n)):fallback;};
+  const normalizePlan=(writeBack=true)=>{
+   const mode=active()?fields.base_mode.value:fields.mode.value;
+   const notes=[];
+   const rawCount=String(fields.count.value??'').trim();
+   const shot_count=rawCount===''?12:clampInt(rawCount,1,20,12);
+   if(rawCount===''||String(shot_count)!==rawCount)notes.push(`镜头数上限已修正为 ${shot_count}（允许 1–20）`);
+   const rawSec=String(fields.seconds.value??'').trim();
+   const seconds=rawSec===''?5:clampInt(rawSec,1,15,5);
+   if(rawSec===''||String(seconds)!==rawSec)notes.push(`单镜时长已修正为 ${seconds} 秒（允许 1–15 秒）`);
+   const maxSec=mode==='time'?seconds:15;
+   const rawTotal=String(fields.total.value??'').trim();
+   let total_seconds=null;
+   if(rawTotal!==''){
+    const parsed=clampInt(rawTotal,1,300,null);
+    if(parsed===null){
+     notes.push('全段总时长格式无效，已自动留空');
+    }else{
+     total_seconds=parsed;
+     if(String(parsed)!==rawTotal)notes.push(`全段总时长已修正为 ${parsed} 秒（允许 1–300 秒）`);
+     const upper=shot_count*maxSec;
+     if(total_seconds>upper){
+      notes.push(`全段总时长 ${total_seconds} 秒超出 ${shot_count} 镜×${maxSec} 秒上限，已自动调整为 ${upper} 秒`);
+      total_seconds=upper;
+     }else if(mode==='count'&&total_seconds<shot_count){
+      notes.push(`全段总时长 ${total_seconds} 秒小于目标镜头数 ${shot_count}，已自动调整为 ${shot_count} 秒`);
+      total_seconds=shot_count;
+     }
+    }
+   }
+   if(writeBack){
+    fields.count.value=String(shot_count);
+    fields.seconds.value=String(seconds);
+    fields.total.value=total_seconds===null?'':String(total_seconds);
+   }
+   if(noticeEl){
+    noticeEl.hidden=!notes.length;
+    noticeEl.textContent=notes.length?'已自动修正参数：'+notes.join('；'):'';
+   }
+   return {plan:{mode,shot_count,seconds,total_seconds,custom_skill:fields.custom_skill.value},notes};
+  };
+  const readPlan=()=>normalizePlan(false).plan;
   const fillOptions=value=>{
    const group=fields.mode.querySelector('optgroup:last-child');
    group.replaceChildren(...presets.map(item=>new Option(item.name,'preset:'+item.id)));
@@ -371,6 +421,7 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
    actions.forEach(button=>button.disabled=button.dataset.presetAction!=='create'&&!saved);
   };
   fillOptions(settings.mode);showButtons();
+  ['count','seconds','total','base_mode'].forEach(name=>fields[name]?.addEventListener('change',()=>normalizePlan(true)));
   fields.mode.addEventListener('change',()=>{
    const item=active();
    if(item){
@@ -382,19 +433,21 @@ export function createProduction({toast,modal,refresh,go,openCanvas,openExport,t
     fields.custom_skill.value=item.custom_skill;
    } else fields.preset_name.value='';
    showButtons();
+   normalizePlan(true);
   });
   actions.forEach(button=>button.addEventListener('click',async ()=>{
-   const action=button.dataset.presetAction,item=active(),mode=readPlan().mode;
+   const action=button.dataset.presetAction,item=active();
    if(action==='delete'&&(!item||!confirm('删除分镜方案「'+item.name+'」？')))return;
-   if(action!=='delete'&&!form.reportValidity())return;
+   const {plan,notes}=normalizePlan(true);
+   if(action!=='delete'&&notes.length)toast('已自动修正参数：'+notes.join('；'));
    actions.forEach(control=>control.disabled=true);
    try {
     if(action==='delete'){
      await request(presetsPath+'/'+item.id,{method:'DELETE'});
      presets=presets.filter(saved=>saved.id!==item.id);
-     fillOptions(mode);fields.preset_name.value='';toast('已删除分镜方案');
+     fillOptions(plan.mode);fields.preset_name.value='';toast('已删除分镜方案');
     }else{
-     const body={...readPlan(),name:fields.preset_name.value,custom_skill:fields.custom_skill.value};
+     const body={...plan,name:fields.preset_name.value,custom_skill:fields.custom_skill.value};
      if(!body.name.trim()||!body.custom_skill.trim())throw Error('请填写方案名称和自定义分镜 Skill');
      const saved=await request(presetsPath+(action==='update'?'/'+item.id:''),send(body,action==='update'?'PUT':'POST'));
      presets=[saved,...presets.filter(current=>current.id!==saved.id)];
