@@ -73,6 +73,7 @@ class Canvas:
                     id TEXT PRIMARY KEY,user_id TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,
                     uri TEXT NOT NULL,local_file TEXT,input_name TEXT,source_key TEXT NOT NULL,
                     created_at REAL NOT NULL,UNIQUE(user_id,source_key));
+                CREATE INDEX IF NOT EXISTS canvas_assets_user_created ON canvas_assets(user_id,created_at DESC);
                 CREATE TABLE IF NOT EXISTS canvas_asset_links(
                     user_id TEXT NOT NULL,asset_id TEXT NOT NULL,script_id TEXT NOT NULL DEFAULT '',
                     project_id TEXT NOT NULL DEFAULT '',scene_id TEXT NOT NULL DEFAULT '',
@@ -262,6 +263,9 @@ class Canvas:
                 'group':'我的图片素材','mtime':asset['created_at']*1000,'size':0}
 
     def register(self, user_id, name, uri, source, local_file=None, input_name=None):
+        existing = self.accounts.rows('SELECT * FROM canvas_assets WHERE user_id=? AND source_key=?', (user_id, source))
+        if existing:
+            return existing[0]
         with self.accounts.transaction() as db:
             db.execute('INSERT OR IGNORE INTO canvas_assets VALUES(?,?,?,?,?,?,?,?,?)',
                        (secrets.token_hex(16),user_id,name[:180],'image',uri,local_file,input_name,source,time.time()))
@@ -421,25 +425,64 @@ class Canvas:
         walk(result)
 
     def link_turnaround_views(self, owner, asset, context):
+        views = ('closeup', 'front', 'side', 'back')
+        keys = {view: f"turnaround:{asset['id']}:{view}" for view in views}
+        existing = {
+            row['source_key']: row
+            for row in self.accounts.rows(
+                'SELECT * FROM canvas_assets WHERE user_id=? AND source_key IN (?,?,?,?)',
+                (owner, *keys.values()),
+            )
+        }
+        if len(existing) == len(views):
+            for view in views:
+                self.link(owner, existing[keys[view]], {**context, 'asset_view': view})
+            return
+        if context.get('project_id') and context.get('asset_key'):
+            rows = self.accounts.rows("SELECT payload FROM canvas_files WHERE user_id=? AND name='canvas'", (owner,))
+            if rows:
+                store = json.loads(rows[0]['payload'])
+                project = next((p for p in store.get('projects', []) if p.get('id') == context['project_id']), None)
+                spec = next(
+                    (a for a in (project or {}).get('production_assets', []) if a.get('key') == context['asset_key']),
+                    None,
+                )
+                if spec and all((spec.get('view_images') or {}).get(v) for v in views):
+                    return
         try:
             with Image.open(io.BytesIO(self.bytes(asset))) as image:
-                width,height=image.size
-                if width<480 or width/height<1.3:
+                width, height = image.size
+                if width < 480 or width / height < 1.3:
                     return
-                for index,view in enumerate(('closeup','front','side','back')):
-                    output=io.BytesIO()
-                    box=(width*index//4,0,width*(index+1)//4,height)
-                    image.crop(box).save(output,format='PNG')
-                    cropped=self.upload(owner,'角色设定-'+view+'.png',output.getvalue())
-                    self.link(owner,self.asset(owner,cropped['asset_id']),{**context,'asset_view':view})
-        except (OSError,HTTPException,ValueError) as error:
-            LOG.warning('T4 view extraction failed for asset %s (%s)',asset['id'],type(error).__name__)
+                folder = self.folder(owner) / 'canvas-assets'
+                folder.mkdir(exist_ok=True, mode=0o700)
+                for index, view in enumerate(views):
+                    source_key = keys[view]
+                    view_asset = existing.get(source_key)
+                    if view_asset is None:
+                        output = io.BytesIO()
+                        box = (width * index // 4, 0, width * (index + 1) // 4, height)
+                        image.crop(box).save(output, format='PNG')
+                        token = hashlib.sha256(f'{owner}:{source_key}'.encode()).hexdigest()[:32]
+                        path = folder / (token + '.png')
+                        path.write_bytes(output.getvalue())
+                        path.chmod(0o600)
+                        view_asset = self.register(owner, '角色设定-' + view + '.png', '', source_key, str(path))
+                    self.link(owner, view_asset, {**context, 'asset_view': view})
+        except (OSError, HTTPException, ValueError) as error:
+            LOG.warning('T4 view extraction failed for asset %s (%s)', asset['id'], type(error).__name__)
 
     def link(self, user_id, asset, context):
         if not context.get('project_id'):
             return
+        scene_id = ('asset:' + context['asset_key']) if context.get('asset_key') else context.get('scene_id') or ''
+        if self.accounts.rows(
+            'SELECT 1 FROM canvas_asset_links WHERE user_id=? AND asset_id=? AND project_id=? AND scene_id=?',
+            (user_id, asset['id'], context['project_id'], scene_id),
+        ):
+            return
         with self.accounts.transaction() as db:
-            inserted=db.execute('INSERT OR IGNORE INTO canvas_asset_links VALUES(?,?,?,?,?)',(user_id,asset['id'],context.get('script_id') or '',context['project_id'],('asset:'+context['asset_key']) if context.get('asset_key') else context.get('scene_id') or ''))
+            inserted=db.execute('INSERT OR IGNORE INTO canvas_asset_links VALUES(?,?,?,?,?)',(user_id,asset['id'],context.get('script_id') or '',context['project_id'],scene_id))
             if inserted.rowcount==0:return
             row=db.execute("SELECT payload FROM canvas_files WHERE user_id=? AND name='canvas'",(user_id,)).fetchone()
             store=json.loads(row['payload']) if row else {'projects':[]}
@@ -487,8 +530,17 @@ class Canvas:
         for job in self.accounts.rows("SELECT * FROM jobs WHERE user_id=? AND status='done' AND result IS NOT NULL ORDER BY created_at DESC LIMIT 200",(user_id,)):
             self.published(job,json.loads(job['result']))
         items=[self.public_asset(item) for item in self.accounts.rows('SELECT * FROM canvas_assets WHERE user_id=? ORDER BY created_at DESC LIMIT 500',(user_id,))]
-        links=self.accounts.rows('SELECT * FROM canvas_asset_links WHERE user_id=?',(user_id,))
-        for item in items:item['links']=[link for link in links if link['asset_id']==item['id']]
+        links_by_asset = {}
+        if items:
+            ids = [item['id'] for item in items]
+            placeholders = ','.join('?' * len(ids))
+            for link in self.accounts.rows(
+                f'SELECT * FROM canvas_asset_links WHERE user_id=? AND asset_id IN ({placeholders})',
+                (user_id, *ids),
+            ):
+                links_by_asset.setdefault(link['asset_id'], []).append(link)
+        for item in items:
+            item['links'] = links_by_asset.get(item['id'], [])
         return [item for item in items if not script_id or any(link['script_id']==script_id for link in item['links'])]
 
 
